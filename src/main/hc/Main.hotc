@@ -1233,6 +1233,12 @@ fn main() {
         var bed = global_volume;
         if !sound_on { bed = 0.0f; }
         mixer.set_bus_gain(0, bed);
+        // under water (the camera is in water) everything sounds muffled
+        var under = 0.0f;
+        let eye_now = cam.eye();
+        if world.get(floor_i(eye_now.x), floor_i(eye_now.y), floor_i(eye_now.z)) == 11 { under = 1.0f; }
+        if under == 0.0f && player.wet { under = 0.5f; }
+        mixer.set_muffle(under);
 
         // what the mouse points at: a machine or a block within reach
         let ray = mouse_ray(&cam, win_w as Float, win_h as Float, mouse_x, mouse_y);
