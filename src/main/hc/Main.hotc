@@ -579,6 +579,9 @@ fn mission_reward(inv: &mut Vec<Int>, i: Int) -> String {
 fn dig_time(id: Int) -> Float {
     if id == 1 || id == 2 { return 0.25f; }
     if id == 3 { return 0.5f; }
+    if id == 7 || id == 8 { return 0.25f; }
+    if id == 9 { return 0.6f; }
+    if id == 10 { return 0.15f; }
     return 1.0f;
 }
 
@@ -597,7 +600,7 @@ fn item_name(id: Int) -> String {
 fn starting_inventory() -> Vec<Int> {
     var inv = Vec<Int> { data: [], len: 0 };
     var i = 0;
-    while i < 15 { inv.push(0); i = i + 1; }
+    while i < 19 { inv.push(0); i = i + 1; }
     inv.set(2, 12);
     inv.set(3, 20);
     return inv;
@@ -1020,7 +1023,7 @@ fn main() {
     let first = world.update(player.x, player.z, 100000, 100000);
     print("world: seed {seed}: {first} columns and meshes in {EnvH::currentTimeMillis() - start} ms, {world.triangle_count()} triangles");
     if EnvH::getenv("HF_LOG") != null {
-        var counts = [0; 7];
+        var counts = [0; 11];
         var ox = -40;
         while ox < 40 {
             var oz = -40;
@@ -1035,7 +1038,7 @@ fn main() {
             }
             ox = ox + 1;
         }
-        print("blocks near spawn: grass {counts[1]} dirt {counts[2]} stone {counts[3]} brassite {counts[4]} resonite {counts[5]} chimeite {counts[6]}");
+        print("blocks near spawn: grass {counts[1]} dirt {counts[2]} stone {counts[3]} brassite {counts[4]} resonite {counts[5]} chimeite {counts[6]} sand {counts[7]} snow {counts[8]} wood {counts[9]} leaves {counts[10]}");
     }
     if !restored_player {
         let ground = world.surface_y(spawn_x as Int, spawn_z as Int);
@@ -1076,6 +1079,7 @@ fn main() {
     var pat = Vec<Int> { data: [], len: 0 };
     pat.push(0); pat.push(2); pat.push(4); pat.push(2); pat.push(4); pat.push(2); pat.push(0); pat.push(-1);
     var selected_seq = -1;
+    var decor = 7;
     var playing = true;
     var sound_on = true;
     var log = false;
@@ -1168,6 +1172,10 @@ fn main() {
         if input.just_pressed(&window, 61) { slot = 12; }
         if input.just_pressed(&window, 91) { slot = 13; }
         if input.just_pressed(&window, 93) { slot = 14; }
+        if input.just_pressed(&window, 67) {
+            if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
+            slot = 15;
+        }
         if input.just_pressed(&window, 82) { place_dir = (place_dir + 1) % 4; }
         if input.just_pressed(&window, 80) { playing = !playing; }
         if input.just_pressed(&window, 258) { show_craft = !show_craft; }
@@ -1345,7 +1353,7 @@ fn main() {
             ui.end_panel();
         }
         if show_help {
-            ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 300.0f);
+            ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 325.0f);
             ui.label_colored("WASD walk, Space jump", 3);
             ui.label_colored("right-drag turn, wheel zoom", 3);
             ui.label_colored("hold F: dig / pick up a machine", 3);
@@ -1353,6 +1361,7 @@ fn main() {
             ui.label_colored("R: turn what you place, P: pause", 3);
             ui.label_colored("E on a sequencer: edit it", 3);
             ui.label_colored("] + two clicks: make an area", 3);
+            ui.label_colored("C: sand, snow, wood, leaves", 3);
             ui.label_colored("U: remove the area you stand in", 3);
             ui.label_colored("dig ore, craft machines, finish missions", 3);
             ui.end_panel();
@@ -1379,13 +1388,14 @@ fn main() {
 
         // the hotbar
         ui.begin_panel("Pockets", 12.0f, 590.0f, 1076.0f, 118.0f);
-        ui.row(14);
+        ui.row(15);
         var hs = 1;
-        while hs <= 14 {
+        while hs <= 15 {
             var label = "{item_name(hs)}";
             if hs == 4 { label = "brass"; }
             if hs == 5 { label = "reson"; }
             if hs == 6 { label = "chime"; }
+            if hs == 15 { label = "C: {voxel_block_name(decor)} {inventory.get(decor + 8)}"; }
             if hs <= 13 { label = "{label} {inventory.get(hs)}"; }
             if ui.tab(label, slot == hs) { slot = hs; }
             hs = hs + 1;
@@ -1431,7 +1441,9 @@ fn main() {
             }
             if dig_t >= dig_time(target) {
                 world.set(aim_x, aim_y, aim_z, 0);
-                if target > 0 && target <= 6 { inventory.set(target, inventory.get(target) + 1); }
+                var pocket = target;
+                if target >= 7 { pocket = target + 8; }
+                if target > 0 && pocket < inventory.length() { inventory.set(pocket, inventory.get(pocket) + 1); }
                 if sound_on { let bv = scape.play_at_point(&mut mixer, break_id, mixer.position(), cx, cy, cz, 0.8f); }
                 if target >= 4 { status = "mined {item_name(target)}"; }
                 dirty = true;
@@ -1456,6 +1468,13 @@ fn main() {
                 if inventory.get(slot) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
                     world.set(tx, ty, tz, slot);
                     inventory.set(slot, inventory.get(slot) - 1);
+                    dirty = true;
+                    action_cooldown = 8;
+                }
+            } else if slot == 15 {
+                if inventory.get(decor + 8) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
+                    world.set(tx, ty, tz, decor);
+                    inventory.set(decor + 8, inventory.get(decor + 8) - 1);
                     dirty = true;
                     action_cooldown = 8;
                 }
