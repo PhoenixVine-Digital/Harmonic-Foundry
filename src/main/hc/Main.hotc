@@ -242,6 +242,13 @@ struct Machines {
     fz: Vec<Int>,
     pulse: Vec<Long>,
     beats: Int,
+    hits: Int,
+    pmask: Int,
+    bmask: Int,
+    chords: Int,
+    last_at: Long,
+    last_kind: Int,
+    mission: Int,
 }
 
 fn machines_new() -> Machines {
@@ -249,6 +256,7 @@ fn machines_new() -> Machines {
         kind: Vec<Int> { data: [], len: 0 }, x: Vec<Int> { data: [], len: 0 }, y: Vec<Int> { data: [], len: 0 }, z: Vec<Int> { data: [], len: 0 },
         dir: Vec<Int> { data: [], len: 0 }, note: Vec<Int> { data: [], len: 0 }, period: Vec<Int> { data: [], len: 0 }, count: Vec<Int> { data: [], len: 0 },
         item: Vec<Int> { data: [], len: 0 }, fx: Vec<Int> { data: [], len: 0 }, fz: Vec<Int> { data: [], len: 0 }, pulse: Vec<Long> { data: [], len: 0 }, beats: 0,
+        hits: 0, pmask: 0, bmask: 0, chords: 0, last_at: -1L, last_kind: 0, mission: 0,
     };
 }
 
@@ -301,6 +309,11 @@ impl Machines {
     // An instrument takes a note: it flashes, and plays it in the world, from where it stands.
     fn hit(&mut self, i: Int, note: Int, mixer: &mut Mixer, scape: &mut Soundscape, ids: &Vec<Int>, at: Long, sound_on: Bool, log: Bool) {
         self.pulse.set(i, at);
+        self.hits = self.hits + 1;
+        if self.kind.get(i) == 3 { self.pmask = self.pmask | (1 << note); } else { self.bmask = self.bmask | (1 << note); }
+        if at == self.last_at && self.last_kind != self.kind.get(i) { self.chords = self.chords + 1; }
+        self.last_at = at;
+        self.last_kind = self.kind.get(i);
         if log { print("beat {self.beats}: note {note} on {self.kind.get(i) - 3} at frame {at}"); }
         if sound_on {
             let voice_id = scape.play_at_point(mixer, ids.get((self.kind.get(i) - 3) * 8 + note), at,
@@ -367,6 +380,80 @@ impl Machines {
             i = i + 1;
         }
     }
+}
+
+// ---- missions ----
+//
+// A chain of requests for music. Each has a title, a goal number, how far along you are (computed from what the machines have done and where they stand), and
+// a reward of ore, which is what you need to build more machines.
+
+fn popcount(v: Int) -> Int {
+    var n = 0;
+    var b = 0;
+    while b < 16 {
+        if ((v >> b) & 1) == 1 { n = n + 1; }
+        b = b + 1;
+    }
+    return n;
+}
+
+fn mission_count() -> Int { return 7; }
+
+fn mission_title(i: Int) -> String {
+    if i == 0 { return "First sound"; }
+    if i == 1 { return "A tune: 3 pluck notes"; }
+    if i == 2 { return "Chimes: 6 bell notes"; }
+    if i == 3 { return "Pluck+bell together x3"; }
+    if i == 4 { return "2 players in one area"; }
+    if i == 5 { return "Scale: 8 notes in all"; }
+    if i == 6 { return "10 machines+areas"; }
+    return "All missions done";
+}
+
+fn mission_need(i: Int) -> Int {
+    if i == 0 { return 1; }
+    if i == 1 { return 3; }
+    if i == 2 { return 6; }
+    if i == 3 { return 3; }
+    if i == 4 { return 2; }
+    if i == 5 { return 8; }
+    if i == 6 { return 10; }
+    return 1;
+}
+
+fn instruments_in_areas(m: &Machines, zones: &Vec<Float>) -> Int {
+    var best = 0;
+    var z = 0;
+    while z < zones.length() / 7 {
+        var n = 0;
+        var i = 0;
+        while i < m.length() {
+            if m.kind.get(i) >= 3 && abs_f((m.x.get(i) as Float) + 0.5f - zones.get(z * 7)) <= zones.get(z * 7 + 3) && abs_f((m.y.get(i) as Float) + 0.5f - zones.get(z * 7 + 1)) <= zones.get(z * 7 + 4) && abs_f((m.z.get(i) as Float) + 0.5f - zones.get(z * 7 + 2)) <= zones.get(z * 7 + 5) { n = n + 1; }
+            i = i + 1;
+        }
+        if n > best { best = n; }
+        z = z + 1;
+    }
+    return best;
+}
+
+fn mission_have(i: Int, m: &Machines, zones: &Vec<Float>) -> Int {
+    if i == 0 { return m.hits; }
+    if i == 1 { return popcount(m.pmask); }
+    if i == 2 { return popcount(m.bmask); }
+    if i == 3 { return m.chords; }
+    if i == 4 { return instruments_in_areas(m, zones); }
+    if i == 5 { return popcount(m.pmask | m.bmask); }
+    if i == 6 { return m.length() + zones.length() / 7; }
+    return 0;
+}
+
+// What finishing mission i gives: 4 brassite, 5 resonite, 6 chimeite (and a little stone).
+fn mission_reward(inv: &mut Vec<Int>, i: Int) -> String {
+    inv.set(3, inv.get(3) + 6);
+    if i % 3 == 0 { inv.set(4, inv.get(4) + 2); inv.set(5, inv.get(5) + 2); return "+2 brassite, +2 resonite, +6 stone"; }
+    if i % 3 == 1 { inv.set(5, inv.get(5) + 2); inv.set(6, inv.get(6) + 2); return "+2 resonite, +2 chimeite, +6 stone"; }
+    inv.set(4, inv.get(4) + 2); inv.set(6, inv.get(6) + 3); return "+2 brassite, +3 chimeite, +6 stone";
 }
 
 // ---- items and recipes ----
@@ -567,6 +654,11 @@ fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zon
     json_set(&doc, "machines", machine_list);
     json_set(&doc, "zones", zone_list);
     json_set(&doc, "bpm", json_num(bpm as Double));
+    json_set(&doc, "mission", json_int(m.mission));
+    json_set(&doc, "hits", json_int(m.hits));
+    json_set(&doc, "pmask", json_int(m.pmask));
+    json_set(&doc, "bmask", json_int(m.bmask));
+    json_set(&doc, "chords", json_int(m.chords));
     json_set(&doc, "player", json_num(p.x as Double));
     json_set(&doc, "player_y", json_num(p.y as Double));
     json_set(&doc, "player_z", json_num(p.z as Double));
@@ -631,6 +723,11 @@ fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut M
                         col = col + 1;
                     }
                     m.clear();
+                    m.mission = json_as_int(&json_get_or_null(&doc, "mission"), 0);
+                    m.hits = json_as_int(&json_get_or_null(&doc, "hits"), 0);
+                    m.pmask = json_as_int(&json_get_or_null(&doc, "pmask"), 0);
+                    m.bmask = json_as_int(&json_get_or_null(&doc, "bmask"), 0);
+                    m.chords = json_as_int(&json_get_or_null(&doc, "chords"), 0);
                     let machine_list = json_get_or_null(&doc, "machines");
                     var mi = 0;
                     while mi < json_len(&machine_list) {
@@ -984,6 +1081,26 @@ fn main() {
             ui.label_colored("no areas: pick the", 3);
             ui.label_colored("area marker (-) and", 3);
             ui.label_colored("click two corners", 3);
+        }
+        ui.end_panel();
+
+        // the mission
+        ui.begin_panel("Mission", 870.0f, 285.0f, 218.0f, 190.0f);
+        if machines.mission < mission_count() {
+            let need = mission_need(machines.mission);
+            var have = mission_have(machines.mission, &machines, &zones);
+            if have > need { have = need; }
+            ui.label_colored("{machines.mission + 1} of {mission_count()}", 3);
+            ui.label_colored(mission_title(machines.mission), 3);
+            ui.progress((have as Float) / (need as Float), "{have} / {need}");
+            if have >= need {
+                let prize = mission_reward(&mut inventory, machines.mission);
+                status = "mission done! {prize}";
+                machines.mission = machines.mission + 1;
+                dirty = true;
+            }
+        } else {
+            ui.label_colored("every mission done", 2);
         }
         ui.end_panel();
 
