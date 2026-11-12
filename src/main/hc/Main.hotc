@@ -1081,6 +1081,7 @@ fn main() {
     var log = false;
     var global_volume = 0.6f;
     var show_craft = true;
+    var show_help = !loaded.ok;
     var next_tick = mixer.position() + mixer.frames(0.3f);
     let horizon = mixer.frames(0.085f);
     var tick_frames = mixer.frames(0.5f);
@@ -1170,6 +1171,7 @@ fn main() {
         if input.just_pressed(&window, 82) { place_dir = (place_dir + 1) % 4; }
         if input.just_pressed(&window, 80) { playing = !playing; }
         if input.just_pressed(&window, 258) { show_craft = !show_craft; }
+        if input.just_pressed(&window, 72) { show_help = !show_help; }
 
         // walking: relative to the camera
         var walk_f = 0.0f;
@@ -1252,13 +1254,14 @@ fn main() {
         ui.begin_panel("Foundry", 12.0f, 12.0f, 250.0f, 560.0f);
         if show_craft {
             ui.heading("Craft");
+            ui.label_colored("st stone, br brassite,", 3);
+            ui.label_colored("re resonite, ch chimeite", 3);
             var r = 0;
             while r < 7 {
-                var label = "{recipe_count(r)} {item_name(recipe_makes(r))}";
-                label = "{label}: {recipe_cost(r, 0)} stone";
-                if recipe_cost(r, 1) > 0 { label = "{label} + brassite"; }
-                if recipe_cost(r, 2) > 0 { label = "{label} + resonite"; }
-                if recipe_cost(r, 3) > 0 { label = "{label} + chimeite"; }
+                var label = "{item_name(recipe_makes(r))} x{recipe_count(r)}: {recipe_cost(r, 0)}st";
+                if recipe_cost(r, 1) > 0 { label = "{label} {recipe_cost(r, 1)}br"; }
+                if recipe_cost(r, 2) > 0 { label = "{label} {recipe_cost(r, 2)}re"; }
+                if recipe_cost(r, 3) > 0 { label = "{label} {recipe_cost(r, 3)}ch"; }
                 if can_craft(&inventory, r) {
                     if ui.button(label) { craft(&mut inventory, r); dirty = true; }
                 } else {
@@ -1331,7 +1334,7 @@ fn main() {
             }
         } else {
             ui.label_colored("no areas: pick the", 3);
-            ui.label_colored("area marker (-) and", 3);
+            ui.label_colored("area marker (]) and", 3);
             ui.label_colored("click two corners", 3);
         }
         ui.end_panel();
@@ -1339,6 +1342,19 @@ fn main() {
         if dig_t > 0.0f {
             ui.begin_panel("Digging", 480.0f, 540.0f, 140.0f, 44.0f);
             ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), item_name(world.get(dig_x, dig_y, dig_z)));
+            ui.end_panel();
+        }
+        if show_help {
+            ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 300.0f);
+            ui.label_colored("WASD walk, Space jump", 3);
+            ui.label_colored("right-drag turn, wheel zoom", 3);
+            ui.label_colored("hold F: dig / pick up a machine", 3);
+            ui.label_colored("click: place the hotbar item", 3);
+            ui.label_colored("R: turn what you place, P: pause", 3);
+            ui.label_colored("E on a sequencer: edit it", 3);
+            ui.label_colored("] + two clicks: make an area", 3);
+            ui.label_colored("U: remove the area you stand in", 3);
+            ui.label_colored("dig ore, craft machines, finish missions", 3);
             ui.end_panel();
         }
         // the mission
@@ -1367,6 +1383,9 @@ fn main() {
         var hs = 1;
         while hs <= 14 {
             var label = "{item_name(hs)}";
+            if hs == 4 { label = "brass"; }
+            if hs == 5 { label = "reson"; }
+            if hs == 6 { label = "chime"; }
             if hs <= 13 { label = "{label} {inventory.get(hs)}"; }
             if ui.tab(label, slot == hs) { slot = hs; }
             hs = hs + 1;
