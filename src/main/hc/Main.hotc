@@ -460,6 +460,13 @@ fn mission_reward(inv: &mut Vec<Int>, i: Int) -> String {
 //
 // Items 1 to 6 are the blocks (grass, dirt, stone, brassite, resonite, chimeite), 7 to 10 the machines (belt, source, pluck, bell), 11 the area marker.
 
+// Seconds to dig a block with bare hands: soft earth is quick, stone slower, ore slowest.
+fn dig_time(id: Int) -> Float {
+    if id == 1 || id == 2 { return 0.25f; }
+    if id == 3 { return 0.5f; }
+    return 1.0f;
+}
+
 fn item_name(id: Int) -> String {
     if id >= 1 && id <= 6 { return voxel_block_name(id); }
     if id == 7 { return "belt"; }
@@ -842,6 +849,24 @@ fn main() {
     let start = EnvH::currentTimeMillis();
     let first = world.update(player.x, player.z, 100000, 100000);
     print("world: seed {seed}: {first} columns and meshes in {EnvH::currentTimeMillis() - start} ms, {world.triangle_count()} triangles");
+    if EnvH::getenv("HF_LOG") != null {
+        var counts = [0; 7];
+        var ox = -40;
+        while ox < 40 {
+            var oz = -40;
+            while oz < 40 {
+                var oy = 0;
+                while oy < 64 {
+                    let b = world.get(floor_i(spawn_x) + ox, oy, floor_i(spawn_z) + oz);
+                    counts[b] = counts[b] + 1;
+                    oy = oy + 1;
+                }
+                oz = oz + 1;
+            }
+            ox = ox + 1;
+        }
+        print("blocks near spawn: grass {counts[1]} dirt {counts[2]} stone {counts[3]} brassite {counts[4]} resonite {counts[5]} chimeite {counts[6]}");
+    }
     if !restored_player {
         let ground = world.surface_y(spawn_x as Int, spawn_z as Int);
         player.y = (ground as Float) + 1.0f;
@@ -888,6 +913,13 @@ fn main() {
     var prev_my = -1.0f;
     var frame_no = 0;
     var action_cooldown = 0;
+    var dig_x = 0;
+    var dig_y = 0;
+    var dig_z = 0;
+    var dig_t = 0.0f;
+    var chip_t = 0.0f;
+    let chip_id = mixer.load("assets/chip.wav");
+    let break_id = mixer.load("assets/break.wav");
     // test hooks
     if EnvH::getenv("HF_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
@@ -1084,6 +1116,11 @@ fn main() {
         }
         ui.end_panel();
 
+        if dig_t > 0.0f {
+            ui.begin_panel("Digging", 480.0f, 540.0f, 140.0f, 44.0f);
+            ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), item_name(world.get(dig_x, dig_y, dig_z)));
+            ui.end_panel();
+        }
         // the mission
         ui.begin_panel("Mission", 870.0f, 285.0f, 218.0f, 190.0f);
         if machines.mission < mission_count() {
@@ -1133,20 +1170,33 @@ fn main() {
         if action_cooldown > 0 { action_cooldown = action_cooldown - 1; }
         let want_use = mouse_down && !over_ui;
         let want_dig = window.is_key_down(70);
-        if aim_ok && action_cooldown == 0 && want_dig {
-            if aim_machine >= 0 {
-                // a machine goes back into the pockets
-                let mk = machines.kind.get(aim_machine);
-                inventory.set(6 + mk, inventory.get(6 + mk) + 1);
-                machines.remove_at(aim_machine);
-                dirty = true;
-            } else {
-                let broken = world.get(aim_x, aim_y, aim_z);
-                world.set(aim_x, aim_y, aim_z, 0);
-                if broken > 0 && broken <= 6 { inventory.set(broken, inventory.get(broken) + 1); }
-                dirty = true;
-            }
+        // digging a block takes time (ore the longest) and shows its progress; a machine comes back at once
+        if !(want_dig && aim_ok && aim_machine < 0) { dig_t = 0.0f; }
+        if aim_ok && action_cooldown == 0 && want_dig && aim_machine >= 0 {
+            let mk = machines.kind.get(aim_machine);
+            inventory.set(6 + mk, inventory.get(6 + mk) + 1);
+            machines.remove_at(aim_machine);
+            dirty = true;
             action_cooldown = 8;
+        } else if aim_ok && want_dig && aim_machine < 0 {
+            if dig_x != aim_x || dig_y != aim_y || dig_z != aim_z { dig_t = 0.0f; }
+            dig_x = aim_x; dig_y = aim_y; dig_z = aim_z;
+            let target = world.get(aim_x, aim_y, aim_z);
+            let cx = (aim_x as Float) + 0.5f; let cy = (aim_y as Float) + 0.5f; let cz = (aim_z as Float) + 0.5f;
+            dig_t = dig_t + dt;
+            chip_t = chip_t - dt;
+            if chip_t <= 0.0f && sound_on {
+                chip_t = 0.16f;
+                let cv = scape.play_at_point(&mut mixer, chip_id, mixer.position(), cx, cy, cz, 0.5f);
+            }
+            if dig_t >= dig_time(target) {
+                world.set(aim_x, aim_y, aim_z, 0);
+                if target > 0 && target <= 6 { inventory.set(target, inventory.get(target) + 1); }
+                if sound_on { let bv = scape.play_at_point(&mut mixer, break_id, mixer.position(), cx, cy, cz, 0.8f); }
+                if target >= 4 { status = "mined {item_name(target)}"; }
+                dirty = true;
+                dig_t = 0.0f;
+            }
         } else if aim_ok && action_cooldown == 0 && want_use && (pressed || slot <= 6) {
             var tx = aim_x + aim_nx;
             var ty = aim_y + aim_ny;
