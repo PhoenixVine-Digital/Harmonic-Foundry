@@ -157,6 +157,13 @@ struct Player {
     vy: Float,
     vz: Float,
     grounded: Bool,
+    wet: Bool,
+}
+
+// A cell something can be put in: air or water.
+fn cell_free(world: &VoxelWorld, x: Int, y: Int, z: Int) -> Bool {
+    let id = world.get(x, y, z);
+    return id == 0 || id == 11;
 }
 
 fn player_hits(world: &VoxelWorld, x: Float, y: Float, z: Float) -> Bool {
@@ -185,8 +192,12 @@ fn player_hits(world: &VoxelWorld, x: Float, y: Float, z: Float) -> Bool {
 impl Player {
     // One step of `dt` seconds with the walking velocity (wx, wz) already set in `vx`, `vz`.
     fn step(&mut self, world: &VoxelWorld, dt: Float) {
-        self.vy = self.vy - 24.0f * dt;
-        if self.vy < -40.0f { self.vy = -40.0f; }
+        // in water you sink slowly and can only swim up so fast
+        var pull = 24.0f;
+        var fall_cap = -40.0f;
+        if self.wet { pull = 7.0f; fall_cap = -3.5f; if self.vy > 4.0f { self.vy = 4.0f; } }
+        self.vy = self.vy - pull * dt;
+        if self.vy < fall_cap { self.vy = fall_cap; }
         var ny = self.y + self.vy * dt;
         self.grounded = false;
         if player_hits(world, self.x, ny, self.z) {
@@ -978,7 +989,7 @@ fn main() {
     var bpm = 120.0f;
     let spawn_x = isle.get(0);
     let spawn_z = isle.get(2);
-    var player = Player { x: spawn_x, y: 40.0f, z: spawn_z, vx: 0.0f, vy: 0.0f, vz: 0.0f, grounded: false };
+    var player = Player { x: spawn_x, y: 40.0f, z: spawn_z, vx: 0.0f, vy: 0.0f, vz: 0.0f, grounded: false, wet: false };
 
     // the sound
     var mixer = Mixer::open(44100, 50);
@@ -1023,7 +1034,7 @@ fn main() {
     let first = world.update(player.x, player.z, 100000, 100000);
     print("world: seed {seed}: {first} columns and meshes in {EnvH::currentTimeMillis() - start} ms, {world.triangle_count()} triangles");
     if EnvH::getenv("HF_LOG") != null {
-        var counts = [0; 11];
+        var counts = [0; 12];
         var ox = -40;
         while ox < 40 {
             var oz = -40;
@@ -1038,7 +1049,7 @@ fn main() {
             }
             ox = ox + 1;
         }
-        print("blocks near spawn: grass {counts[1]} dirt {counts[2]} stone {counts[3]} brassite {counts[4]} resonite {counts[5]} chimeite {counts[6]} sand {counts[7]} snow {counts[8]} wood {counts[9]} leaves {counts[10]}");
+        print("blocks near spawn: grass {counts[1]} dirt {counts[2]} stone {counts[3]} brassite {counts[4]} resonite {counts[5]} chimeite {counts[6]} sand {counts[7]} snow {counts[8]} wood {counts[9]} leaves {counts[10]} water {counts[11]}");
     }
     if !restored_player {
         let ground = world.surface_y(spawn_x as Int, spawn_z as Int);
@@ -1067,6 +1078,11 @@ fn main() {
         zones.push((gx as Float) + 2.0f); zones.push((gy as Float) + 2.0f); zones.push((gz as Float) + 1.5f);
         zones.push(4.0f); zones.push(4.0f); zones.push(3.0f); zones.push(8.0f);
         sync_zones(&mut scape, &mut mixer, &zones);
+    }
+    if EnvH::getenv("HF_DROP") != null {
+        player.x = player.x + (JIntegerH::parseInt(EnvH::getenv("HF_DROP")) as Float);
+        player.y = 13.0f;
+        world.update(player.x, player.z, 100000, 100000);
     }
     var cam = Cam3 { tx: player.x, ty: player.y, tz: player.z, yaw: 0.75f, pitch: 0.55f, dist: 9.0f };
     var slot = 3;
@@ -1192,9 +1208,13 @@ fn main() {
         let yaw_c = Math::cos(cam.yaw as Double) as Float;
         let yaw_s = Math::sin(cam.yaw as Double) as Float;
         // forward on the ground is away from the camera: (-cos, -sin); right is (sin, -cos)
-        player.vx = (walk_f * (0.0f - yaw_c) + walk_r * yaw_s) * 5.5f;
-        player.vz = (walk_f * (0.0f - yaw_s) + walk_r * (0.0f - yaw_c)) * 5.5f;
+        player.wet = world.get(floor_i(player.x), floor_i(player.y + 0.3f), floor_i(player.z)) == 11;
+        var walk_speed = 5.5f;
+        if player.wet { walk_speed = 3.2f; }
+        player.vx = (walk_f * (0.0f - yaw_c) + walk_r * yaw_s) * walk_speed;
+        player.vz = (walk_f * (0.0f - yaw_s) + walk_r * (0.0f - yaw_c)) * walk_speed;
         if window.is_key_down(32) && player.grounded { player.vy = 8.6f; }
+        if window.is_key_down(32) && player.wet && !player.grounded { player.vy = 4.0f; }
         player.step(&world, dt);
         // (fell off the island: back to the start)
         if player.y < -10.0f {
@@ -1465,21 +1485,21 @@ fn main() {
                     dirty = true;
                 }
             } else if slot <= 6 {
-                if inventory.get(slot) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
+                if inventory.get(slot) > 0 && cell_free(&world, tx, ty, tz) && machines.find(tx, ty, tz) < 0 && !on_player {
                     world.set(tx, ty, tz, slot);
                     inventory.set(slot, inventory.get(slot) - 1);
                     dirty = true;
                     action_cooldown = 8;
                 }
             } else if slot == 15 {
-                if inventory.get(decor + 8) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
+                if inventory.get(decor + 8) > 0 && cell_free(&world, tx, ty, tz) && machines.find(tx, ty, tz) < 0 && !on_player {
                     world.set(tx, ty, tz, decor);
                     inventory.set(decor + 8, inventory.get(decor + 8) - 1);
                     dirty = true;
                     action_cooldown = 8;
                 }
             } else if slot <= 13 {
-                if pressed && inventory.get(slot) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
+                if pressed && inventory.get(slot) > 0 && cell_free(&world, tx, ty, tz) && machines.find(tx, ty, tz) < 0 && !on_player {
                     var per = period;
                     var nt = note;
                     if slot == 11 { per = synth_wave; }
@@ -1588,7 +1608,7 @@ fn main() {
 
         ui.end();
         frame_no = frame_no + 1;
-        if snapshot_path != null && frame_no == snapshot_frame { save_snapshot(snapshot_path, win_w, win_h); }
+        if snapshot_path != null && frame_no == snapshot_frame { print("player at {player.x} {player.y} {player.z} wet {player.wet} grounded {player.grounded}"); save_snapshot(snapshot_path, win_w, win_h); }
         window.present();
         if autoclose_ms > 0L && EnvH::currentTimeMillis() - started_ms > autoclose_ms { window.request_close(); }
     }
