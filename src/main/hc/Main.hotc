@@ -228,6 +228,52 @@ impl Player {
 // a note one cell a beat the way it points), 3 a pluck and 4 a bell (take a note and play it). `dir` is 0 east, 1 south, 2 west, 3 north. `item` is the note
 // riding on a belt (-1 for none) and (`fx`, `fz`) the cell it came from, so it can be drawn sliding; `pulse` is the audio frame a machine last played on.
 
+// The songs the MIDI player can play, from assets/songs.json (made by tools/make_songs.py): each is a run of steps, and a step is a mask of the eight notes
+// sounding on it.
+struct Songs {
+    names: Vec<String>,
+    off: Vec<Int>,
+    len: Vec<Int>,
+    data: Vec<Int>,
+}
+
+fn songs_load(path: String) -> Songs {
+    var songs = Songs { names: Vec<String> { data: [], len: 0 }, off: Vec<Int> { data: [], len: 0 }, len: Vec<Int> { data: [], len: 0 }, data: Vec<Int> { data: [], len: 0 } };
+    match fs_read_file(path) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let list = json_get_or_null(&doc, "songs");
+                    var i = 0;
+                    while i < json_len(&list) {
+                        match json_at(&list, i) {
+                            Some { value: entry } => {
+                                let steps = json_get_or_null(&entry, "steps");
+                                songs.names.push(json_as_string(&json_get_or_null(&entry, "name"), "song"));
+                                songs.off.push(songs.data.length());
+                                songs.len.push(json_len(&steps));
+                                var k = 0;
+                                while k < json_len(&steps) {
+                                    match json_at(&steps, k) {
+                                        Some { value: v } => { songs.data.push(json_as_int(&v, 0)); }
+                                        None => { songs.data.push(0); }
+                                    }
+                                    k = k + 1;
+                                }
+                            }
+                            None => {}
+                        }
+                        i = i + 1;
+                    }
+                }
+                Err { error: parse_error } => { print("songs.json: {parse_error}"); }
+            }
+        }
+        Err { error: read_error } => { print("no songs.json (run tools/make_songs.py)"); }
+    }
+    return songs;
+}
+
 struct Machines {
     kind: Vec<Int>,
     x: Vec<Int>,
@@ -241,6 +287,8 @@ struct Machines {
     fx: Vec<Int>,
     fz: Vec<Int>,
     pulse: Vec<Long>,
+    pat: Vec<Int>,
+    step: Vec<Int>,
     beats: Int,
     hits: Int,
     pmask: Int,
@@ -256,15 +304,28 @@ fn machines_new() -> Machines {
     return Machines {
         kind: Vec<Int> { data: [], len: 0 }, x: Vec<Int> { data: [], len: 0 }, y: Vec<Int> { data: [], len: 0 }, z: Vec<Int> { data: [], len: 0 },
         dir: Vec<Int> { data: [], len: 0 }, note: Vec<Int> { data: [], len: 0 }, period: Vec<Int> { data: [], len: 0 }, count: Vec<Int> { data: [], len: 0 },
-        item: Vec<Int> { data: [], len: 0 }, fx: Vec<Int> { data: [], len: 0 }, fz: Vec<Int> { data: [], len: 0 }, pulse: Vec<Long> { data: [], len: 0 }, beats: 0,
+        item: Vec<Int> { data: [], len: 0 }, fx: Vec<Int> { data: [], len: 0 }, fz: Vec<Int> { data: [], len: 0 }, pulse: Vec<Long> { data: [], len: 0 }, pat: Vec<Int> { data: [], len: 0 }, step: Vec<Int> { data: [], len: 0 }, beats: 0,
         hits: 0, pmask: 0, bmask: 0, smask: 0, chords: 0, last_at: -1L, last_kind: 0, mission: 0,
     };
 }
 
 // Where a note of an instrument is in the list of loaded sounds: plucks 0-7, bells 8-15, then the synth's three waves (saw, square, triangle) of eight notes each.
-fn synth_index(kind: Int, wave: Int, note: Int) -> Int {
-    if kind == 5 { return 16 + wave * 8 + note; }
-    return (kind - 3) * 8 + note;
+fn sound_index(voice: Int, note: Int) -> Int {
+    if voice < 2 { return voice * 8 + note; }
+    return 16 + (voice - 2) * 8 + note;
+}
+
+// Which sound set a machine plays with: 0 pluck, 1 bell, 2 saw, 3 square, 4 triangle. (The synth picks its wave with `period`, the MIDI player its voice.)
+fn voice_of(kind: Int, period: Int) -> Int {
+    if kind == 3 { return 0; }
+    if kind == 4 { return 1; }
+    if kind == 5 { return 2 + period; }
+    return period;
+}
+
+// A machine that plays a note put into it (as opposed to making or carrying them).
+fn is_voice(kind: Int) -> Bool {
+    return kind >= 3 && kind <= 5;
 }
 
 fn dir_dx(d: Int) -> Int {
@@ -299,13 +360,21 @@ impl Machines {
         self.kind.push(kind); self.x.push(x); self.y.push(y); self.z.push(z);
         self.dir.push(dir); self.note.push(note); self.period.push(period); self.count.push(0);
         self.item.push(-1); self.fx.push(x); self.fz.push(z); self.pulse.push(-1000000000L);
+        self.step.push(0);
+        var k = 0;
+        while k < 8 {
+            if k == 0 { self.pat.push(note); } else { self.pat.push(-1); }
+            k = k + 1;
+        }
     }
 
     fn remove_at(&mut self, i: Int) {
         if i < 0 || i >= self.kind.length() { return; }
         self.kind.remove(i); self.x.remove(i); self.y.remove(i); self.z.remove(i);
         self.dir.remove(i); self.note.remove(i); self.period.remove(i); self.count.remove(i);
-        self.item.remove(i); self.fx.remove(i); self.fz.remove(i); self.pulse.remove(i);
+        self.item.remove(i); self.fx.remove(i); self.fz.remove(i); self.pulse.remove(i); self.step.remove(i);
+        var k = 0;
+        while k < 8 { self.pat.remove(i * 8); k = k + 1; }
     }
 
     fn clear(&mut self) {
@@ -317,20 +386,21 @@ impl Machines {
     fn hit(&mut self, i: Int, note: Int, mixer: &mut Mixer, scape: &mut Soundscape, ids: &Vec<Int>, at: Long, sound_on: Bool, log: Bool) {
         self.pulse.set(i, at);
         self.hits = self.hits + 1;
-        if self.kind.get(i) == 3 { self.pmask = self.pmask | (1 << note); } else if self.kind.get(i) == 4 { self.bmask = self.bmask | (1 << note); } else { self.smask = self.smask | (1 << note); }
+        let voice = voice_of(self.kind.get(i), self.period.get(i));
+        if voice == 0 { self.pmask = self.pmask | (1 << note); } else if voice == 1 { self.bmask = self.bmask | (1 << note); } else { self.smask = self.smask | (1 << note); }
         if at == self.last_at && self.last_kind != self.kind.get(i) { self.chords = self.chords + 1; }
         self.last_at = at;
         self.last_kind = self.kind.get(i);
-        if log { print("beat {self.beats}: note {note} on {self.kind.get(i) - 3} at frame {at}"); }
+        if log { print("beat {self.beats}: note {note} on {self.kind.get(i)} voice {voice} at frame {at}"); }
         if sound_on {
-            let voice_id = scape.play_at_point(mixer, ids.get(synth_index(self.kind.get(i), self.period.get(i), note)), at,
+            let voice_id = scape.play_at_point(mixer, ids.get(sound_index(voice, note)), at,
                 (self.x.get(i) as Float) + 0.5f, (self.y.get(i) as Float) + 0.5f, (self.z.get(i) as Float) + 0.5f, 0.9f);
         }
     }
 
     // One beat: every note on a belt moves a cell the way the belt points (into an instrument it is played; into a full or missing cell it waits), then every
     // source whose turn it is puts out a note. Sound starts on audio frame `at`.
-    fn tick(&mut self, mixer: &mut Mixer, scape: &mut Soundscape, ids: &Vec<Int>, at: Long, sound_on: Bool, log: Bool) {
+    fn tick(&mut self, songs: &Songs, mixer: &mut Mixer, scape: &mut Soundscape, ids: &Vec<Int>, at: Long, sound_on: Bool, log: Bool) {
         self.beats = self.beats + 1;
         let n = self.kind.length();
         var next_item = Vec<Int> { data: [], len: 0 };
@@ -345,7 +415,7 @@ impl Machines {
         while i < n {
             if self.kind.get(i) == 2 && self.item.get(i) >= 0 {
                 let t = self.find(self.x.get(i) + dir_dx(self.dir.get(i)), self.y.get(i), self.z.get(i) + dir_dz(self.dir.get(i)));
-                if t >= 0 && self.kind.get(t) >= 3 {
+                if t >= 0 && is_voice(self.kind.get(t)) {
                     self.hit(t, self.item.get(i), mixer, scape, ids, at, sound_on, log);
                 } else if t >= 0 && self.kind.get(t) == 2 && self.item.get(t) < 0 && next_item.get(t) < 0 {
                     next_item.set(t, self.item.get(i));
@@ -361,18 +431,39 @@ impl Machines {
         }
         i = 0;
         while i < n {
-            if self.kind.get(i) == 1 {
+            if self.kind.get(i) == 7 {
+                // the MIDI player: the next step of its song, every note of it at once
+                let song = self.note.get(i);
+                if song >= 0 && song < songs.names.length() && songs.len.get(song) > 0 {
+                    let mask = songs.data.get(songs.off.get(song) + self.count.get(i) % songs.len.get(song));
+                    self.count.set(i, self.count.get(i) + 1);
+                    var b = 0;
+                    while b < 8 {
+                        if ((mask >> b) & 1) == 1 { self.hit(i, b, mixer, scape, ids, at, sound_on, log); }
+                        b = b + 1;
+                    }
+                }
+            }
+            if self.kind.get(i) == 1 || self.kind.get(i) == 6 {
                 self.count.set(i, self.count.get(i) + 1);
                 if self.count.get(i) >= self.period.get(i) {
                     self.count.set(i, 0);
+                    // a sequencer puts out the next note of its pattern (a rest puts out none)
+                    var out_note = self.note.get(i);
+                    if self.kind.get(i) == 6 {
+                        let st = self.step.get(i);
+                        out_note = self.pat.get(i * 8 + st);
+                        self.step.set(i, (st + 1) % 8);
+                    }
                     let t = self.find(self.x.get(i) + dir_dx(self.dir.get(i)), self.y.get(i), self.z.get(i) + dir_dz(self.dir.get(i)));
-                    if t >= 0 && self.kind.get(t) == 2 && self.item.get(t) < 0 && next_item.get(t) < 0 {
-                        next_item.set(t, self.note.get(i));
+                    if out_note < 0 {
+                    } else if t >= 0 && self.kind.get(t) == 2 && self.item.get(t) < 0 && next_item.get(t) < 0 {
+                        next_item.set(t, out_note);
                         next_fx.set(t, self.x.get(i));
                         next_fz.set(t, self.z.get(i));
                         self.pulse.set(i, at);
-                    } else if t >= 0 && self.kind.get(t) >= 3 {
-                        self.hit(t, self.note.get(i), mixer, scape, ids, at, sound_on, log);
+                    } else if t >= 0 && is_voice(self.kind.get(t)) {
+                        self.hit(t, out_note, mixer, scape, ids, at, sound_on, log);
                         self.pulse.set(i, at);
                     }
                 }
@@ -404,7 +495,7 @@ fn popcount(v: Int) -> Int {
     return n;
 }
 
-fn mission_count() -> Int { return 8; }
+fn mission_count() -> Int { return 10; }
 
 fn mission_title(i: Int) -> String {
     if i == 0 { return "First sound"; }
@@ -415,6 +506,8 @@ fn mission_title(i: Int) -> String {
     if i == 5 { return "Scale: 8 notes in all"; }
     if i == 6 { return "10 machines+areas"; }
     if i == 7 { return "Synth: 5 synth notes"; }
+    if i == 8 { return "Build a sequencer"; }
+    if i == 9 { return "Build a MIDI player"; }
     return "All missions done";
 }
 
@@ -446,6 +539,16 @@ fn instruments_in_areas(m: &Machines, zones: &Vec<Float>) -> Int {
     return best;
 }
 
+fn count_kind(m: &Machines, kind: Int) -> Int {
+    var n = 0;
+    var i = 0;
+    while i < m.length() {
+        if m.kind.get(i) == kind { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
 fn mission_have(i: Int, m: &Machines, zones: &Vec<Float>) -> Int {
     if i == 0 { return m.hits; }
     if i == 1 { return popcount(m.pmask); }
@@ -455,6 +558,8 @@ fn mission_have(i: Int, m: &Machines, zones: &Vec<Float>) -> Int {
     if i == 5 { return popcount(m.pmask | m.bmask); }
     if i == 6 { return m.length() + zones.length() / 7; }
     if i == 7 { return popcount(m.smask); }
+    if i == 8 { return count_kind(m, 6); }
+    if i == 9 { return count_kind(m, 7); }
     return 0;
 }
 
@@ -484,13 +589,15 @@ fn item_name(id: Int) -> String {
     if id == 9 { return "pluck"; }
     if id == 10 { return "bell"; }
     if id == 11 { return "synth"; }
+    if id == 12 { return "seq"; }
+    if id == 13 { return "midi"; }
     return "area";
 }
 
 fn starting_inventory() -> Vec<Int> {
     var inv = Vec<Int> { data: [], len: 0 };
     var i = 0;
-    while i < 13 { inv.push(0); i = i + 1; }
+    while i < 15 { inv.push(0); i = i + 1; }
     inv.set(2, 12);
     inv.set(3, 20);
     return inv;
@@ -510,8 +617,11 @@ fn recipe_cost(r: Int, material: Int) -> Int {
     if r == 1 { if material == 0 { return 3; } if material == 1 { return 1; } return 0; }
     if r == 2 { if material == 0 { return 3; } if material == 2 { return 1; } return 0; }
     if r == 3 { if material == 0 { return 3; } if material == 3 { return 1; } return 0; }
-    if material == 0 { return 3; }
-    return 2;
+    if r == 4 { if material == 0 { return 3; } return 2; }
+    if r == 5 { if material == 0 { return 4; } if material == 3 { return 0; } return 2; }
+    if material == 0 { return 4; }
+    if material == 1 { return 0; }
+    return 3;
 }
 
 fn can_craft(inv: &Vec<Int>, r: Int) -> Bool {
@@ -593,6 +703,24 @@ fn draw_machines(lit: &Shader, cube: &Mesh, vp: &Mat4, m: &Machines, phase: Floa
             draw_box(lit, cube, vp, x, y + 0.45f + flash * 0.12f, z, 0.34f, 0.45f + flash * 0.12f, 0.34f, &Vec3 { x: 0.96f, y: 0.75f + flash * 0.2f, z: 0.23f + flash * 0.4f });
             draw_box(lit, cube, vp, x, y + 1.0f + flash * 0.25f, z, 0.12f, 0.1f, 0.12f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
         }
+        if k == 6 {
+            draw_box(lit, cube, vp, x, y + 0.25f, z, 0.44f, 0.25f, 0.44f, &Vec3 { x: 0.22f + flash * 0.5f, y: 0.42f + flash * 0.3f, z: 0.44f });
+            var sk = 0;
+            while sk < 8 {
+                let pv = m.pat.get(i * 8 + sk);
+                var lift = 0.0f;
+                if sk == (m.step.get(i) + 7) % 8 { lift = 0.08f; }
+                var tint = Vec3 { x: 0.4f, y: 0.4f, z: 0.46f };
+                if pv >= 0 { tint = note_tint(pv); }
+                draw_box(lit, cube, vp, x - 0.35f + (sk as Float) * 0.1f, y + 0.56f + lift, z, 0.045f, 0.05f + lift, 0.3f, &tint);
+                sk = sk + 1;
+            }
+            draw_box(lit, cube, vp, x + dx * 0.34f, y + 0.3f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+        }
+        if k == 7 {
+            draw_box(lit, cube, vp, x, y + 0.45f, z, 0.4f, 0.45f, 0.4f, &Vec3 { x: 0.82f + flash * 0.15f, y: 0.45f + flash * 0.3f, z: 0.55f });
+            draw_box(lit, cube, vp, x, y + 1.0f + flash * 0.2f, z, 0.28f, 0.08f, 0.28f, &note_tint(m.period.get(i) * 2));
+        }
         if k == 5 {
             draw_box(lit, cube, vp, x, y + 0.3f, z, 0.42f, 0.3f, 0.42f, &Vec3 { x: 0.30f + flash * 0.5f, y: 0.24f + flash * 0.3f, z: 0.42f + flash * 0.3f });
             let wv = m.period.get(i);
@@ -662,6 +790,10 @@ fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zon
         json_set(&e, "dir", json_int(m.dir.get(mi)));
         json_set(&e, "note", json_int(m.note.get(mi)));
         json_set(&e, "period", json_int(m.period.get(mi)));
+        var patl = json_array();
+        var pk = 0;
+        while pk < 8 { json_push(&patl, json_int(m.pat.get(mi * 8 + pk))); pk = pk + 1; }
+        json_set(&e, "pat", patl);
         json_push(&machine_list, e);
         mi = mi + 1;
     }
@@ -762,6 +894,15 @@ fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut M
                                 m.add(json_as_int(&json_get_or_null(&e, "kind"), 2), json_as_int(&json_get_or_null(&e, "x"), 0), json_as_int(&json_get_or_null(&e, "y"), 0),
                                     json_as_int(&json_get_or_null(&e, "z"), 0), json_as_int(&json_get_or_null(&e, "dir"), 0), json_as_int(&json_get_or_null(&e, "note"), 0),
                                     json_as_int(&json_get_or_null(&e, "period"), 4));
+                                let saved_pat = json_get_or_null(&e, "pat");
+                                var pk = 0;
+                                while pk < 8 && pk < json_len(&saved_pat) {
+                                    match json_at(&saved_pat, pk) {
+                                        Some { value: pv } => { m.pat.set((m.length() - 1) * 8 + pk, json_as_int(&pv, -1)); }
+                                        None => {}
+                                    }
+                                    pk = pk + 1;
+                                }
                             }
                             None => {}
                         }
@@ -859,6 +1000,7 @@ fn main() {
         }
         sw = sw + 1;
     }
+    let songs = songs_load("assets/songs.json");
     var scape = Soundscape::new();
     let ambient = mixer.load("assets/ambient.wav");
     let ambient_voice = mixer.play_loop(0, ambient, 0.4f, 0.0f);
@@ -915,6 +1057,10 @@ fn main() {
         machines.add(1, gx, gy, gz + 4, 0, 4, 2);
         machines.add(2, gx + 1, gy, gz + 4, 0, 0, 4);
         machines.add(5, gx + 2, gy, gz + 4, 0, 0, 1);
+        machines.add(6, gx, gy, gz + 6, 0, 0, 2);
+        machines.add(2, gx + 1, gy, gz + 6, 0, 0, 4);
+        machines.add(3, gx + 2, gy, gz + 6, 0, 0, 4);
+        machines.add(7, gx + 4, gy, gz + 4, 0, 1, 1);
         zones.push((gx as Float) + 2.0f); zones.push((gy as Float) + 2.0f); zones.push((gz as Float) + 1.5f);
         zones.push(4.0f); zones.push(4.0f); zones.push(3.0f); zones.push(8.0f);
         sync_zones(&mut scape, &mut mixer, &zones);
@@ -925,6 +1071,11 @@ fn main() {
     var note = 0;
     var period = 4;
     var synth_wave = 0;
+    var song_sel = 0;
+    var midi_voice = 0;
+    var pat = Vec<Int> { data: [], len: 0 };
+    pat.push(0); pat.push(2); pat.push(4); pat.push(2); pat.push(4); pat.push(2); pat.push(0); pat.push(-1);
+    var selected_seq = -1;
     var playing = true;
     var sound_on = true;
     var log = false;
@@ -993,7 +1144,7 @@ fn main() {
         tick_frames = mixer.frames(60.0f / bpm);
         if playing {
             while mixer.position() + horizon >= next_tick {
-                machines.tick(&mut mixer, &mut scape, &ids, next_tick, sound_on, log);
+                machines.tick(&songs, &mut mixer, &mut scape, &ids, next_tick, sound_on, log);
                 next_tick = next_tick + tick_frames;
             }
         } else {
@@ -1014,6 +1165,8 @@ fn main() {
         }
         if input.just_pressed(&window, 45) { slot = 11; }
         if input.just_pressed(&window, 61) { slot = 12; }
+        if input.just_pressed(&window, 91) { slot = 13; }
+        if input.just_pressed(&window, 93) { slot = 14; }
         if input.just_pressed(&window, 82) { place_dir = (place_dir + 1) % 4; }
         if input.just_pressed(&window, 80) { playing = !playing; }
         if input.just_pressed(&window, 258) { show_craft = !show_craft; }
@@ -1080,6 +1233,12 @@ fn main() {
             aim_nx = bhit.nx; aim_ny = bhit.ny; aim_nz = bhit.nz;
             aim_ok = true;
         }
+        // E on a sequencer: edit it (its pattern goes into the editor)
+        if input.just_pressed(&window, 69) && aim_machine >= 0 && machines.kind.get(aim_machine) == 6 {
+            selected_seq = aim_machine;
+            var ek = 0;
+            while ek < 8 { pat.set(ek, machines.pat.get(aim_machine * 8 + ek)); ek = ek + 1; }
+        }
         // within reach of the player
         if aim_ok {
             let rx = (aim_x as Float) + 0.5f - player.x;
@@ -1094,7 +1253,7 @@ fn main() {
         if show_craft {
             ui.heading("Craft");
             var r = 0;
-            while r < 5 {
+            while r < 7 {
                 var label = "{recipe_count(r)} {item_name(recipe_makes(r))}";
                 label = "{label}: {recipe_cost(r, 0)} stone";
                 if recipe_cost(r, 1) > 0 { label = "{label} + brassite"; }
@@ -1113,6 +1272,33 @@ fn main() {
         note = ui_round(ui.slider("Source note", note as Float, 0.0f, 7.0f));
         period = ui_round(ui.slider("Source every", period as Float, 1.0f, 8.0f));
         synth_wave = ui_round(ui.slider("Synth wave", synth_wave as Float, 0.0f, 2.0f));
+        ui.separator();
+        var ed_label = "new sequencers play:";
+        if selected_seq >= 0 && selected_seq < machines.length() && machines.kind.get(selected_seq) == 6 { ed_label = "editing the sequencer (E)"; } else { selected_seq = -1; }
+        ui.label_colored(ed_label, 3);
+        var prow = 0;
+        while prow < 2 {
+            ui.row(4);
+            var pcol = 0;
+            while pcol < 4 {
+                let pk = prow * 4 + pcol;
+                var pl = "{pk + 1}:-";
+                if pat.get(pk) >= 0 { pl = "{pk + 1}:{pat.get(pk) + 1}"; }
+                if ui.button(pl) {
+                    var nv = pat.get(pk) + 1;
+                    if nv > 7 { nv = -1; }
+                    pat.set(pk, nv);
+                    if selected_seq >= 0 { machines.pat.set(selected_seq * 8 + pk, nv); dirty = true; }
+                }
+                pcol = pcol + 1;
+            }
+            prow = prow + 1;
+        }
+        var song_max = songs.names.length() - 1;
+        if song_max < 1 { song_max = 1; }
+        song_sel = ui_round(ui.slider("MIDI song", song_sel as Float, 0.0f, song_max as Float));
+        if song_sel < songs.names.length() { ui.label_colored(songs.names.get(song_sel), 3); }
+        midi_voice = ui_round(ui.slider("MIDI voice", midi_voice as Float, 0.0f, 4.0f));
         bpm = ui.slider("Tempo", bpm, 60.0f, 240.0f);
         var dir_name = "east";
         if place_dir == 1 { dir_name = "south"; }
@@ -1177,11 +1363,11 @@ fn main() {
 
         // the hotbar
         ui.begin_panel("Pockets", 12.0f, 590.0f, 1076.0f, 118.0f);
-        ui.row(12);
+        ui.row(14);
         var hs = 1;
-        while hs <= 12 {
+        while hs <= 14 {
             var label = "{item_name(hs)}";
-            if hs <= 11 { label = "{label} {inventory.get(hs)}"; }
+            if hs <= 13 { label = "{label} {inventory.get(hs)}"; }
             if ui.tab(label, slot == hs) { slot = hs; }
             hs = hs + 1;
         }
@@ -1210,6 +1396,7 @@ fn main() {
             let mk = machines.kind.get(aim_machine);
             inventory.set(6 + mk, inventory.get(6 + mk) + 1);
             machines.remove_at(aim_machine);
+            selected_seq = -1;
             dirty = true;
             action_cooldown = 8;
         } else if aim_ok && want_dig && aim_machine < 0 {
@@ -1253,11 +1440,19 @@ fn main() {
                     dirty = true;
                     action_cooldown = 8;
                 }
-            } else if slot <= 11 {
+            } else if slot <= 13 {
                 if pressed && inventory.get(slot) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
                     var per = period;
+                    var nt = note;
                     if slot == 11 { per = synth_wave; }
-                    machines.add(slot - 6, tx, ty, tz, place_dir, note, per);
+                    if slot == 13 { per = midi_voice; nt = song_sel; }
+                    if slot == 12 { nt = pat.get(0); }
+                    machines.add(slot - 6, tx, ty, tz, place_dir, nt, per);
+                    if slot == 12 {
+                        let ni = machines.length() - 1;
+                        var ck = 0;
+                        while ck < 8 { machines.pat.set(ni * 8 + ck, pat.get(ck)); ck = ck + 1; }
+                    }
                     inventory.set(slot, inventory.get(slot) - 1);
                     dirty = true;
                 }

@@ -6,10 +6,16 @@ engine stdlib (`voxel`, `audio`, `ui`, `graphics`).
 Run: `./gradlew run` (needs `HotChocolate` built next to it).
 
 - WASD walk, Space jump, right-drag orbit, wheel zoom.
-- Hotbar 1-0 (blocks, belt, source, pluck, bell), `-` synth, `=` the area marker. Click places, F digs or picks a machine back up, R rotates, P pauses, U removes the area you stand in.
+- Hotbar 1-0 (blocks, belt, source, pluck, bell), `-` synth, `=` sequencer, `[` MIDI player, `]` the area marker. Click places, F digs or picks a machine back up, R rotates, P pauses, U removes the area you stand in.
 - Craft machines from stone and ore in the left panel. Source note / period / tempo sliders apply to sources placed next.
 - Two music layers: a global bed everywhere, and areas (two corner clicks) that confine the machines inside them to be heard near them only. The player is the listener.
 - Saves to `saves/foundry_<seed>.json` (blocks, pockets, machines, areas, tempo, position) every 20 s when changed and on exit.
 - Test hooks: `HF_SEED`, `HF_DEMO`, `HF_MUTE`, `HF_LOG`, `HF_SNAPSHOT(_FRAME)`, `HF_AUTOCLOSE`.
 
 Next: missions asking for specific music, synth and MIDI instruments.
+
+## Sequencer and MIDI player
+
+- **Sequencer** (`=`): a source that plays an 8-step pattern instead of one note. Set steps in the Foundry panel (1:3 means step 1 plays note 3, `-` is a rest); new sequencers copy the pattern. Press E on a placed sequencer to edit it live.
+- **MIDI player** (`[`): plays a whole song, one step (an eighth note) per beat, all notes of a step at once, with the voice you picked (pluck, bell, saw, square, triangle). The area marker is now `]`.
+- Songs: `python tools/make_songs.py` writes two examples to `assets/midi` and converts every `.mid` there into `assets/songs.json`. Drop your own files in and run it again.
