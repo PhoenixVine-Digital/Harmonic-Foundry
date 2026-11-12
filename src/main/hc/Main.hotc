@@ -1,0 +1,1165 @@
+// Harmonic Foundry -- an open world of floating islands made of blocks, where you mine materials, craft machines, and build factories that make music.
+//
+// The first vertical slice: walk the block islands, mine stone and ore, craft machines from them, place them in the world (sources that make notes, belts
+// that carry them, plucks and bells that play them), and mark out areas: the music of the machines inside an area is only heard in and around it, while a
+// slow global bed plays everywhere. The factory ticks on the beat of the audio clock.
+//
+// Built on the stdlib `voxel` (the world), `audio` (the mixer and the soundscape), `ui` (paper and ink panels) and `graphics`.
+use graphics;
+use math;
+use input;
+use audio;
+use scene;
+use noise;
+use terrain;
+use voxel;
+use ui;
+
+extern class EnvH = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+    static fn currentTimeMillis() -> Long;
+    static fn nanoTime() -> Long;
+}
+
+extern class MathH = "java.lang.Math" {
+    static fn floor(x: Double) -> Double;
+    static fn sqrt(x: Double) -> Double;
+}
+
+extern class JIntegerH = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+// --- test hooks: `HF_SNAPSHOT=<file.png>` (at frame `HF_SNAPSHOT_FRAME`, 120 by default) writes the rendered window as a picture ---
+extern class JByteBufferH = "java.nio.ByteBuffer" {
+    fn get(&self, index: Int) -> Byte;
+}
+extern class BufferUtilsH = "org.lwjgl.BufferUtils" {
+    static fn createByteBuffer(size: Int) -> JByteBufferH;
+}
+extern class GL11ReadH = "org.lwjgl.opengl.GL11" {
+    static GL_RGBA: Int;
+    static GL_UNSIGNED_BYTE: Int;
+    static fn glReadPixels(x: Int, y: Int, width: Int, height: Int, format: Int, type: Int, pixels: JByteBufferH) -> Unit;
+}
+extern class JImageH = "java.awt.image.BufferedImage" {
+    fn new(width: Int, height: Int, type: Int) -> Self;
+    fn setRGB(&self, x: Int, y: Int, rgb: Int) -> Unit;
+}
+extern class JRenderedH = "java.awt.image.RenderedImage" {}
+extern class JFileH = "java.io.File" {
+    fn new(path: String) -> Self;
+}
+extern class ImageIOH = "javax.imageio.ImageIO" {
+    static fn write(image: JRenderedH, format: String, output: JFileH) -> Bool;
+}
+
+fn save_snapshot(path: String, width: Int, height: Int) {
+    let pixels = BufferUtilsH::createByteBuffer(width * height * 4);
+    GL11ReadH::glReadPixels(0, 0, width, height, GL11ReadH::GL_RGBA, GL11ReadH::GL_UNSIGNED_BYTE, pixels);
+    let image = JImageH::new(width, height, 1);
+    var y = 0;
+    while y < height {
+        var x = 0;
+        while x < width {
+            let at = ((height - 1 - y) * width + x) * 4;
+            let r = (pixels.get(at) as Int) & 255;
+            let g = (pixels.get(at + 1) as Int) & 255;
+            let b = (pixels.get(at + 2) as Int) & 255;
+            image.setRGB(x, y, (r << 16) | (g << 8) | b);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    ImageIOH::write(image as JRenderedH, "png", JFileH::new(path));
+    print("snapshot written: {path}");
+}
+
+fn abs_f(a: Float) -> Float {
+    if a < 0.0f { return 0.0f - a; }
+    return a;
+}
+
+fn floor_i(v: Float) -> Int {
+    return MathH::floor(v as Double) as Int;
+}
+
+// ---- the camera ----
+
+struct Cam3 {
+    tx: Float,
+    ty: Float,
+    tz: Float,
+    yaw: Float,
+    pitch: Float,
+    dist: Float,
+}
+
+impl Cam3 {
+    fn eye(&self) -> Vec3 {
+        let cp = Math::cos(self.pitch as Double) as Float;
+        return Vec3 {
+            x: self.tx + self.dist * cp * (Math::cos(self.yaw as Double) as Float),
+            y: self.ty + self.dist * (Math::sin(self.pitch as Double) as Float),
+            z: self.tz + self.dist * cp * (Math::sin(self.yaw as Double) as Float),
+        };
+    }
+
+    fn forward(&self) -> Vec3 {
+        let e = self.eye();
+        return Vec3 { x: self.tx - e.x, y: self.ty - e.y, z: self.tz - e.z }.normalize();
+    }
+
+    fn right(&self) -> Vec3 {
+        return self.forward().cross(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }).normalize();
+    }
+
+    fn up_vec(&self) -> Vec3 {
+        return self.right().cross(&self.forward()).normalize();
+    }
+}
+
+// The ray from the camera through the window pixel (mx, my): origin and direction.
+struct Ray {
+    ox: Float,
+    oy: Float,
+    oz: Float,
+    dx: Float,
+    dy: Float,
+    dz: Float,
+}
+
+fn mouse_ray(cam: &Cam3, w: Float, h: Float, mx: Float, my: Float) -> Ray {
+    let eye = cam.eye();
+    let f = cam.forward();
+    let r = cam.right();
+    let u = cam.up_vec();
+    let tan_half = 0.41421356f;
+    let nx = (mx / w) * 2.0f - 1.0f;
+    let ny = 1.0f - (my / h) * 2.0f;
+    let d = Vec3 {
+        x: f.x + r.x * nx * tan_half * (w / h) + u.x * ny * tan_half,
+        y: f.y + r.y * nx * tan_half * (w / h) + u.y * ny * tan_half,
+        z: f.z + r.z * nx * tan_half * (w / h) + u.z * ny * tan_half,
+    }.normalize();
+    return Ray { ox: eye.x, oy: eye.y, oz: eye.z, dx: d.x, dy: d.y, dz: d.z };
+}
+
+// ---- the player ----
+//
+// A box (0.6 wide, 1.8 tall) that walks on the blocks: gravity, jumping, and a step up onto a block one higher when walking into it.
+
+struct Player {
+    x: Float,
+    y: Float,
+    z: Float,
+    vx: Float,
+    vy: Float,
+    vz: Float,
+    grounded: Bool,
+}
+
+fn player_hits(world: &VoxelWorld, x: Float, y: Float, z: Float) -> Bool {
+    let x0 = floor_i(x - 0.3f);
+    let x1 = floor_i(x + 0.3f - 0.0001f);
+    let y0 = floor_i(y - 0.9f);
+    let y1 = floor_i(y + 0.9f - 0.0001f);
+    let z0 = floor_i(z - 0.3f);
+    let z1 = floor_i(z + 0.3f - 0.0001f);
+    var bz = z0;
+    while bz <= z1 {
+        var bh = y0;
+        while bh <= y1 {
+            var bx = x0;
+            while bx <= x1 {
+                if world.is_solid(bx, bh, bz) { return true; }
+                bx = bx + 1;
+            }
+            bh = bh + 1;
+        }
+        bz = bz + 1;
+    }
+    return false;
+}
+
+impl Player {
+    // One step of `dt` seconds with the walking velocity (wx, wz) already set in `vx`, `vz`.
+    fn step(&mut self, world: &VoxelWorld, dt: Float) {
+        self.vy = self.vy - 24.0f * dt;
+        if self.vy < -40.0f { self.vy = -40.0f; }
+        var ny = self.y + self.vy * dt;
+        self.grounded = false;
+        if player_hits(world, self.x, ny, self.z) {
+            if self.vy < 0.0f {
+                ny = (floor_i(ny - 0.9f) as Float) + 1.0f + 0.9f + 0.001f;
+                self.grounded = true;
+            } else {
+                ny = (floor_i(ny + 0.9f) as Float) - 0.9f - 0.001f;
+            }
+            self.vy = 0.0f;
+        }
+        self.y = ny;
+        var nx = self.x + self.vx * dt;
+        if player_hits(world, nx, self.y, self.z) {
+            let up = (floor_i(self.y - 0.9f + 0.01f) as Float) + 2.0f + 0.9f + 0.001f;
+            if self.grounded && !player_hits(world, nx, up, self.z) && !player_hits(world, self.x, up, self.z) {
+                self.y = up;
+            } else {
+                if self.vx > 0.0f { nx = (floor_i(nx + 0.3f) as Float) - 0.3f - 0.001f; } else { nx = (floor_i(nx - 0.3f) as Float) + 1.0f + 0.3f + 0.001f; }
+            }
+        }
+        self.x = nx;
+        var nz = self.z + self.vz * dt;
+        if player_hits(world, self.x, self.y, nz) {
+            let up = (floor_i(self.y - 0.9f + 0.01f) as Float) + 2.0f + 0.9f + 0.001f;
+            if self.grounded && !player_hits(world, self.x, up, nz) && !player_hits(world, self.x, up, self.z) {
+                self.y = up;
+            } else {
+                if self.vz > 0.0f { nz = (floor_i(nz + 0.3f) as Float) - 0.3f - 0.001f; } else { nz = (floor_i(nz - 0.3f) as Float) + 1.0f + 0.3f + 0.001f; }
+            }
+        }
+        self.z = nz;
+    }
+}
+
+// ---- machines ----
+//
+// Machines sit in cells of the block world. kind 1 is a source (makes a note every `period` beats and puts it on the belt in front of it), 2 a belt (carries
+// a note one cell a beat the way it points), 3 a pluck and 4 a bell (take a note and play it). `dir` is 0 east, 1 south, 2 west, 3 north. `item` is the note
+// riding on a belt (-1 for none) and (`fx`, `fz`) the cell it came from, so it can be drawn sliding; `pulse` is the audio frame a machine last played on.
+
+struct Machines {
+    kind: Vec<Int>,
+    x: Vec<Int>,
+    y: Vec<Int>,
+    z: Vec<Int>,
+    dir: Vec<Int>,
+    note: Vec<Int>,
+    period: Vec<Int>,
+    count: Vec<Int>,
+    item: Vec<Int>,
+    fx: Vec<Int>,
+    fz: Vec<Int>,
+    pulse: Vec<Long>,
+    beats: Int,
+}
+
+fn machines_new() -> Machines {
+    return Machines {
+        kind: Vec<Int> { data: [], len: 0 }, x: Vec<Int> { data: [], len: 0 }, y: Vec<Int> { data: [], len: 0 }, z: Vec<Int> { data: [], len: 0 },
+        dir: Vec<Int> { data: [], len: 0 }, note: Vec<Int> { data: [], len: 0 }, period: Vec<Int> { data: [], len: 0 }, count: Vec<Int> { data: [], len: 0 },
+        item: Vec<Int> { data: [], len: 0 }, fx: Vec<Int> { data: [], len: 0 }, fz: Vec<Int> { data: [], len: 0 }, pulse: Vec<Long> { data: [], len: 0 }, beats: 0,
+    };
+}
+
+fn dir_dx(d: Int) -> Int {
+    if d == 0 { return 1; }
+    if d == 2 { return -1; }
+    return 0;
+}
+
+fn dir_dz(d: Int) -> Int {
+    if d == 1 { return 1; }
+    if d == 3 { return -1; }
+    return 0;
+}
+
+impl Machines {
+    fn length(&self) -> Int {
+        return self.kind.length();
+    }
+
+    // The number of the machine in cell (x, y, z), or -1.
+    fn find(&self, x: Int, y: Int, z: Int) -> Int {
+        var i = 0;
+        while i < self.kind.length() {
+            if self.x.get(i) == x && self.y.get(i) == y && self.z.get(i) == z { return i; }
+            i = i + 1;
+        }
+        return 0 - 1;
+    }
+
+    fn add(&mut self, kind: Int, x: Int, y: Int, z: Int, dir: Int, note: Int, period: Int) {
+        if self.find(x, y, z) >= 0 { return; }
+        self.kind.push(kind); self.x.push(x); self.y.push(y); self.z.push(z);
+        self.dir.push(dir); self.note.push(note); self.period.push(period); self.count.push(0);
+        self.item.push(-1); self.fx.push(x); self.fz.push(z); self.pulse.push(-1000000000L);
+    }
+
+    fn remove_at(&mut self, i: Int) {
+        if i < 0 || i >= self.kind.length() { return; }
+        self.kind.remove(i); self.x.remove(i); self.y.remove(i); self.z.remove(i);
+        self.dir.remove(i); self.note.remove(i); self.period.remove(i); self.count.remove(i);
+        self.item.remove(i); self.fx.remove(i); self.fz.remove(i); self.pulse.remove(i);
+    }
+
+    fn clear(&mut self) {
+        while self.kind.length() > 0 { self.remove_at(0); }
+        self.beats = 0;
+    }
+
+    // An instrument takes a note: it flashes, and plays it in the world, from where it stands.
+    fn hit(&mut self, i: Int, note: Int, mixer: &mut Mixer, scape: &mut Soundscape, ids: &Vec<Int>, at: Long, sound_on: Bool, log: Bool) {
+        self.pulse.set(i, at);
+        if log { print("beat {self.beats}: note {note} on {self.kind.get(i) - 3} at frame {at}"); }
+        if sound_on {
+            let voice_id = scape.play_at_point(mixer, ids.get((self.kind.get(i) - 3) * 8 + note), at,
+                (self.x.get(i) as Float) + 0.5f, (self.y.get(i) as Float) + 0.5f, (self.z.get(i) as Float) + 0.5f, 0.9f);
+        }
+    }
+
+    // One beat: every note on a belt moves a cell the way the belt points (into an instrument it is played; into a full or missing cell it waits), then every
+    // source whose turn it is puts out a note. Sound starts on audio frame `at`.
+    fn tick(&mut self, mixer: &mut Mixer, scape: &mut Soundscape, ids: &Vec<Int>, at: Long, sound_on: Bool, log: Bool) {
+        self.beats = self.beats + 1;
+        let n = self.kind.length();
+        var next_item = Vec<Int> { data: [], len: 0 };
+        var next_fx = Vec<Int> { data: [], len: 0 };
+        var next_fz = Vec<Int> { data: [], len: 0 };
+        var c = 0;
+        while c < n {
+            next_item.push(-1); next_fx.push(0); next_fz.push(0);
+            c = c + 1;
+        }
+        var i = 0;
+        while i < n {
+            if self.kind.get(i) == 2 && self.item.get(i) >= 0 {
+                let t = self.find(self.x.get(i) + dir_dx(self.dir.get(i)), self.y.get(i), self.z.get(i) + dir_dz(self.dir.get(i)));
+                if t >= 0 && (self.kind.get(t) == 3 || self.kind.get(t) == 4) {
+                    self.hit(t, self.item.get(i), mixer, scape, ids, at, sound_on, log);
+                } else if t >= 0 && self.kind.get(t) == 2 && self.item.get(t) < 0 && next_item.get(t) < 0 {
+                    next_item.set(t, self.item.get(i));
+                    next_fx.set(t, self.x.get(i));
+                    next_fz.set(t, self.z.get(i));
+                } else if next_item.get(i) < 0 {
+                    next_item.set(i, self.item.get(i));
+                    next_fx.set(i, self.x.get(i));
+                    next_fz.set(i, self.z.get(i));
+                }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < n {
+            if self.kind.get(i) == 1 {
+                self.count.set(i, self.count.get(i) + 1);
+                if self.count.get(i) >= self.period.get(i) {
+                    self.count.set(i, 0);
+                    let t = self.find(self.x.get(i) + dir_dx(self.dir.get(i)), self.y.get(i), self.z.get(i) + dir_dz(self.dir.get(i)));
+                    if t >= 0 && self.kind.get(t) == 2 && self.item.get(t) < 0 && next_item.get(t) < 0 {
+                        next_item.set(t, self.note.get(i));
+                        next_fx.set(t, self.x.get(i));
+                        next_fz.set(t, self.z.get(i));
+                        self.pulse.set(i, at);
+                    } else if t >= 0 && (self.kind.get(t) == 3 || self.kind.get(t) == 4) {
+                        self.hit(t, self.note.get(i), mixer, scape, ids, at, sound_on, log);
+                        self.pulse.set(i, at);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < n {
+            self.item.set(i, next_item.get(i));
+            self.fx.set(i, next_fx.get(i));
+            self.fz.set(i, next_fz.get(i));
+            i = i + 1;
+        }
+    }
+}
+
+// ---- items and recipes ----
+//
+// Items 1 to 6 are the blocks (grass, dirt, stone, brassite, resonite, chimeite), 7 to 10 the machines (belt, source, pluck, bell), 11 the area marker.
+
+fn item_name(id: Int) -> String {
+    if id >= 1 && id <= 6 { return voxel_block_name(id); }
+    if id == 7 { return "belt"; }
+    if id == 8 { return "source"; }
+    if id == 9 { return "pluck"; }
+    if id == 10 { return "bell"; }
+    return "area";
+}
+
+fn starting_inventory() -> Vec<Int> {
+    var inv = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < 12 { inv.push(0); i = i + 1; }
+    inv.set(2, 12);
+    inv.set(3, 20);
+    return inv;
+}
+
+// What a recipe makes (an item), how many, and what it costs: (stone, brassite, resonite, chimeite).
+fn recipe_makes(r: Int) -> Int { return 7 + r; }
+
+fn recipe_count(r: Int) -> Int {
+    if r == 0 { return 4; }
+    return 1;
+}
+
+fn recipe_cost(r: Int, material: Int) -> Int {
+    // material 0 stone, 1 brassite, 2 resonite, 3 chimeite
+    if r == 0 { if material == 0 { return 2; } return 0; }
+    if r == 1 { if material == 0 { return 3; } if material == 1 { return 1; } return 0; }
+    if r == 2 { if material == 0 { return 3; } if material == 2 { return 1; } return 0; }
+    if material == 0 { return 3; }
+    if material == 3 { return 1; }
+    return 0;
+}
+
+fn can_craft(inv: &Vec<Int>, r: Int) -> Bool {
+    return inv.get(3) >= recipe_cost(r, 0) && inv.get(4) >= recipe_cost(r, 1) && inv.get(5) >= recipe_cost(r, 2) && inv.get(6) >= recipe_cost(r, 3);
+}
+
+fn craft(inv: &mut Vec<Int>, r: Int) {
+    if !can_craft(inv, r) { return; }
+    inv.set(3, inv.get(3) - recipe_cost(r, 0));
+    inv.set(4, inv.get(4) - recipe_cost(r, 1));
+    inv.set(5, inv.get(5) - recipe_cost(r, 2));
+    inv.set(6, inv.get(6) - recipe_cost(r, 3));
+    inv.set(recipe_makes(r), inv.get(recipe_makes(r)) + recipe_count(r));
+}
+
+// ---- drawing ----
+
+fn note_tint(n: Int) -> Vec3 {
+    if n == 0 { return Vec3 { x: 0.89f, y: 0.34f, z: 0.27f }; }
+    if n == 1 { return Vec3 { x: 0.95f, y: 0.55f, z: 0.25f }; }
+    if n == 2 { return Vec3 { x: 0.96f, y: 0.78f, z: 0.23f }; }
+    if n == 3 { return Vec3 { x: 0.55f, y: 0.74f, z: 0.59f }; }
+    if n == 4 { return Vec3 { x: 0.30f, y: 0.66f, z: 0.72f }; }
+    if n == 5 { return Vec3 { x: 0.42f, y: 0.50f, z: 0.88f }; }
+    if n == 6 { return Vec3 { x: 0.62f, y: 0.45f, z: 0.90f }; }
+    return Vec3 { x: 0.85f, y: 0.50f, z: 0.78f };
+}
+
+fn draw_box(lit: &Shader, cube: &Mesh, vp: &Mat4, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float, tint: &Vec3) {
+    var model = Mat4::translation(cx, cy, cz);
+    model.m00 = hx * 2.0f;
+    model.m11 = hy * 2.0f;
+    model.m22 = hz * 2.0f;
+    lit.set_mat4("uMVP", &vp.multiply(&model));
+    lit.set_mat4("uModel", &model);
+    lit.set_vec3("uTint", tint);
+    cube.draw();
+}
+
+// A frame of twelve thin bars round the box from (x0, y0, z0) to (x1, y1, z1).
+fn draw_frame(lit: &Shader, cube: &Mesh, vp: &Mat4, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, t: Float, tint: &Vec3) {
+    let mx = (x0 + x1) * 0.5f; let my = (y0 + y1) * 0.5f; let mz = (z0 + z1) * 0.5f;
+    let hx = (x1 - x0) * 0.5f; let hy = (y1 - y0) * 0.5f; let hz = (z1 - z0) * 0.5f;
+    var ci = 0;
+    while ci < 4 {
+        var xa = x0; if ci % 2 == 1 { xa = x1; }
+        var za = z0; if ci / 2 == 1 { za = z1; }
+        var ya = y0; if ci % 2 == 1 { ya = y1; }
+        var yb = y0; if ci / 2 == 1 { yb = y1; }
+        draw_box(lit, cube, vp, xa, my, za, t, hy, t, tint);
+        draw_box(lit, cube, vp, mx, ya, za, hx, t, t, tint);
+        draw_box(lit, cube, vp, xa, yb, mz, t, t, hz, tint);
+        ci = ci + 1;
+    }
+}
+
+// Draws the machines (and the notes sliding on the belts) in their cells. `phase` is how far into the current beat it is, `position` the audio clock.
+fn draw_machines(lit: &Shader, cube: &Mesh, vp: &Mat4, m: &Machines, phase: Float, position: Long, rate: Float) {
+    var i = 0;
+    while i < m.length() {
+        let k = m.kind.get(i);
+        let x = (m.x.get(i) as Float) + 0.5f;
+        let y = m.y.get(i) as Float;
+        let z = (m.z.get(i) as Float) + 0.5f;
+        var flash = 1.0f - ((position - m.pulse.get(i)) as Float) / (rate * 0.35f);
+        if flash < 0.0f || flash > 1.0f { flash = 0.0f; }
+        let dx = dir_dx(m.dir.get(i)) as Float;
+        let dz = dir_dz(m.dir.get(i)) as Float;
+        if k == 1 {
+            draw_box(lit, cube, vp, x, y + 0.35f, z, 0.4f, 0.35f, 0.4f, &Vec3 { x: 0.49f + flash * 0.4f, y: 0.34f + flash * 0.3f, z: 0.75f + flash * 0.2f });
+            draw_box(lit, cube, vp, x, y + 0.78f + flash * 0.1f, z, 0.2f, 0.08f, 0.2f, &note_tint(m.note.get(i)));
+            draw_box(lit, cube, vp, x + dx * 0.34f, y + 0.4f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+        } else if k == 2 {
+            draw_box(lit, cube, vp, x, y + 0.04f, z, 0.44f, 0.04f, 0.44f, &Vec3 { x: 0.30f, y: 0.24f, z: 0.38f });
+            draw_box(lit, cube, vp, x + dx * 0.28f, y + 0.1f, z + dz * 0.28f, 0.11f, 0.03f, 0.11f, &Vec3 { x: 0.83f, y: 0.77f, z: 0.95f });
+        } else if k == 3 {
+            draw_box(lit, cube, vp, x, y + 0.5f + flash * 0.1f, z, 0.38f, 0.5f + flash * 0.1f, 0.38f, &Vec3 { x: 0.55f + flash * 0.4f, y: 0.74f + flash * 0.2f, z: 0.59f });
+        } else if k == 4 {
+            draw_box(lit, cube, vp, x, y + 0.45f + flash * 0.12f, z, 0.34f, 0.45f + flash * 0.12f, 0.34f, &Vec3 { x: 0.96f, y: 0.75f + flash * 0.2f, z: 0.23f + flash * 0.4f });
+            draw_box(lit, cube, vp, x, y + 1.0f + flash * 0.25f, z, 0.12f, 0.1f, 0.12f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+        }
+        if m.item.get(i) >= 0 {
+            var px = x;
+            var pz = z;
+            let sx = (m.fx.get(i) as Float) + 0.5f;
+            let sz = (m.fz.get(i) as Float) + 0.5f;
+            if m.fx.get(i) != m.x.get(i) || m.fz.get(i) != m.z.get(i) {
+                px = sx + (x - sx) * phase;
+                pz = sz + (z - sz) * phase;
+            }
+            draw_box(lit, cube, vp, px, y + 0.3f, pz, 0.16f, 0.16f, 0.16f, &note_tint(m.item.get(i)));
+        }
+        i = i + 1;
+    }
+}
+
+// ---- saving ----
+//
+// One file: the changed blocks of the world (per column), what the player carries, the machines, the areas, the tempo and where the player stands.
+
+fn save_path(seed: Int) -> String {
+    return "saves/foundry_{seed}.json";
+}
+
+fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zones: &Vec<Float>, bpm: Float, p: &Player) -> Bool {
+    var columns = json_array();
+    let keys = world.edited_columns();
+    var k = 0;
+    while k < keys.length() {
+        let edits = world.column_edits(keys.get(k));
+        if edits.index.length() > 0 {
+            var index_list = json_array();
+            var id_list = json_array();
+            var i = 0;
+            while i < edits.index.length() {
+                json_push(&index_list, json_int(edits.index.get(i)));
+                json_push(&id_list, json_int(edits.id.get(i)));
+                i = i + 1;
+            }
+            var entry = json_object();
+            json_set(&entry, "key", json_int(keys.get(k)));
+            json_set(&entry, "index", index_list);
+            json_set(&entry, "id", id_list);
+            json_push(&columns, entry);
+        }
+        k = k + 1;
+    }
+    var carried = json_array();
+    var c = 0;
+    while c < inv.length() {
+        json_push(&carried, json_int(inv.get(c)));
+        c = c + 1;
+    }
+    var machine_list = json_array();
+    var mi = 0;
+    while mi < m.length() {
+        var e = json_object();
+        json_set(&e, "kind", json_int(m.kind.get(mi)));
+        json_set(&e, "x", json_int(m.x.get(mi)));
+        json_set(&e, "y", json_int(m.y.get(mi)));
+        json_set(&e, "z", json_int(m.z.get(mi)));
+        json_set(&e, "dir", json_int(m.dir.get(mi)));
+        json_set(&e, "note", json_int(m.note.get(mi)));
+        json_set(&e, "period", json_int(m.period.get(mi)));
+        json_push(&machine_list, e);
+        mi = mi + 1;
+    }
+    var zone_list = json_array();
+    var zi = 0;
+    while zi < zones.length() {
+        json_push(&zone_list, json_num(zones.get(zi) as Double));
+        zi = zi + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "seed", json_int(seed));
+    json_set(&doc, "columns", columns);
+    json_set(&doc, "inventory", carried);
+    json_set(&doc, "machines", machine_list);
+    json_set(&doc, "zones", zone_list);
+    json_set(&doc, "bpm", json_num(bpm as Double));
+    json_set(&doc, "player", json_num(p.x as Double));
+    json_set(&doc, "player_y", json_num(p.y as Double));
+    json_set(&doc, "player_z", json_num(p.z as Double));
+    let made = fs_create_dirs("saves");
+    match fs_write_file(save_path(seed), json_to_string(&doc)) {
+        Ok { value: written } => { return true; }
+        Err { error: write_error } => {
+            print("could not save: {write_error}");
+            return false;
+        }
+    }
+}
+
+// Reads the save file (if there is one) into the world, the pockets, the machines and the areas. Returns the tempo it held (or `bpm`), and whether the player
+// position was in it in `p`'s fields (the caller checks `restored_player`).
+struct Loaded {
+    ok: Bool,
+    bpm: Float,
+    has_player: Bool,
+}
+
+fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut Machines, zones: &mut Vec<Float>, bpm: Float, p: &mut Player) -> Loaded {
+    match fs_read_file(save_path(seed)) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let carried = json_get_or_null(&doc, "inventory");
+                    var c = 0;
+                    while c < json_len(&carried) && c < inv.length() {
+                        match json_at(&carried, c) {
+                            Some { value: n } => { inv.set(c, json_as_int(&n, 0)); }
+                            None => {}
+                        }
+                        c = c + 1;
+                    }
+                    let columns = json_get_or_null(&doc, "columns");
+                    var col = 0;
+                    while col < json_len(&columns) {
+                        match json_at(&columns, col) {
+                            Some { value: entry } => {
+                                let key = json_as_int(&json_get_or_null(&entry, "key"), -1);
+                                let index_list = json_get_or_null(&entry, "index");
+                                let id_list = json_get_or_null(&entry, "id");
+                                if key >= 0 && json_len(&index_list) == json_len(&id_list) {
+                                    var i = 0;
+                                    while i < json_len(&index_list) {
+                                        match json_at(&index_list, i) {
+                                            Some { value: entry_index } => {
+                                                match json_at(&id_list, i) {
+                                                    Some { value: entry_id } => { world.load_edit(key, json_as_int(&entry_index, -1), json_as_int(&entry_id, 0)); }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        i = i + 1;
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        col = col + 1;
+                    }
+                    m.clear();
+                    let machine_list = json_get_or_null(&doc, "machines");
+                    var mi = 0;
+                    while mi < json_len(&machine_list) {
+                        match json_at(&machine_list, mi) {
+                            Some { value: e } => {
+                                m.add(json_as_int(&json_get_or_null(&e, "kind"), 2), json_as_int(&json_get_or_null(&e, "x"), 0), json_as_int(&json_get_or_null(&e, "y"), 0),
+                                    json_as_int(&json_get_or_null(&e, "z"), 0), json_as_int(&json_get_or_null(&e, "dir"), 0), json_as_int(&json_get_or_null(&e, "note"), 0),
+                                    json_as_int(&json_get_or_null(&e, "period"), 4));
+                            }
+                            None => {}
+                        }
+                        mi = mi + 1;
+                    }
+                    zones.clear();
+                    let zone_list = json_get_or_null(&doc, "zones");
+                    var zi = 0;
+                    while zi < json_len(&zone_list) {
+                        match json_at(&zone_list, zi) {
+                            Some { value: n } => { zones.push(json_as_double(&n, 0.0) as Float); }
+                            None => {}
+                        }
+                        zi = zi + 1;
+                    }
+                    var has_player = false;
+                    if json_has(&doc, "player_y") {
+                        p.x = json_as_double(&json_get_or_null(&doc, "player"), 0.0) as Float;
+                        p.y = json_as_double(&json_get_or_null(&doc, "player_y"), 0.0) as Float;
+                        p.z = json_as_double(&json_get_or_null(&doc, "player_z"), 0.0) as Float;
+                        has_player = true;
+                    }
+                    return Loaded { ok: true, bpm: json_as_double(&json_get_or_null(&doc, "bpm"), bpm as Double) as Float, has_player: has_player };
+                }
+                Err { error: parse_error } => { print("save file: {parse_error}"); }
+            }
+        }
+        Err { error: read_error } => {}
+    }
+    return Loaded { ok: false, bpm: bpm, has_player: false };
+}
+
+// Makes the soundscape's zones match the list of areas: (centre x, y, z, half x, y, z, fade) for each.
+fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, zones: &Vec<Float>) {
+    scape.clear_zones(mixer);
+    var i = 0;
+    while i < zones.length() / 7 {
+        let a = scape.add_zone(mixer, zones.get(i * 7), zones.get(i * 7 + 1), zones.get(i * 7 + 2), zones.get(i * 7 + 3), zones.get(i * 7 + 4), zones.get(i * 7 + 5), zones.get(i * 7 + 6));
+        i = i + 1;
+    }
+}
+
+fn main() {
+    if !GLFW::glfwInit() {
+        print("could not start GLFW");
+        return;
+    }
+    let win_w = 1100;
+    let win_h = 720;
+    let window = Window::new(win_w, win_h, "Harmonic Foundry");
+    var input = Input::new();
+    input.enable_scroll(&window);
+    var ui = Ui::new(14, win_w, win_h);
+    let lit = lit_shader();
+    let ao = lit_ao_shader();
+    let cube = Mesh::unit_cube_lit();
+    let white = Texture::white();
+    let atlas = Texture::load("assets/blocks.png");
+    atlas.set_nearest();
+
+    // the world
+    var seed = 1234;
+    let seed_text = EnvH::getenv("HF_SEED");
+    if seed_text != null { seed = JIntegerH::parseInt(seed_text); }
+    var world = voxel_world_new(seed, 5);
+    let isle = terrain_island_params(seed, 0, 0);
+    var inventory = starting_inventory();
+    var machines = machines_new();
+    var zones = Vec<Float> { data: [], len: 0 };
+    var bpm = 120.0f;
+    let spawn_x = isle.get(0);
+    let spawn_z = isle.get(2);
+    var player = Player { x: spawn_x, y: 40.0f, z: spawn_z, vx: 0.0f, vy: 0.0f, vz: 0.0f, grounded: false };
+
+    // the sound
+    var mixer = Mixer::open(44100, 50);
+    var ids = Vec<Int> { data: [], len: 0 };
+    var voice = 0;
+    while voice < 2 {
+        var n = 0;
+        while n < 8 {
+            var name = "pluck";
+            if voice == 1 { name = "bell"; }
+            ids.push(mixer.load("assets/{name}_{n}.wav"));
+            n = n + 1;
+        }
+        voice = voice + 1;
+    }
+    var scape = Soundscape::new();
+    let ambient = mixer.load("assets/ambient.wav");
+    let ambient_voice = mixer.play_loop(0, ambient, 0.4f, 0.0f);
+
+    // load a save, or start fresh on the first island
+    var status = "";
+    var restored_player = false;
+    let loaded = foundry_load(&mut world, seed, &mut inventory, &mut machines, &mut zones, bpm, &mut player);
+    if loaded.ok {
+        bpm = loaded.bpm;
+        restored_player = loaded.has_player;
+        status = "loaded {save_path(seed)}";
+    }
+    sync_zones(&mut scape, &mut mixer, &zones);
+    // make the world around the player now, then drop the player onto the island
+    let start = EnvH::currentTimeMillis();
+    let first = world.update(player.x, player.z, 100000, 100000);
+    print("world: seed {seed}: {first} columns and meshes in {EnvH::currentTimeMillis() - start} ms, {world.triangle_count()} triangles");
+    if !restored_player {
+        let ground = world.surface_y(spawn_x as Int, spawn_z as Int);
+        player.y = (ground as Float) + 1.0f;
+    }
+
+    // test hook: a small factory next to the player, and an area round it
+    if EnvH::getenv("HF_DEMO") != null && machines.length() == 0 {
+        let gx = floor_i(spawn_x) + 2;
+        let gz = floor_i(spawn_z) + 2;
+        let gy = world.surface_y(gx, gz) + 1;
+        machines.add(1, gx, gy, gz, 0, 2, 2);
+        machines.add(2, gx + 1, gy, gz, 0, 0, 4);
+        machines.add(2, gx + 2, gy, gz, 0, 0, 4);
+        machines.add(3, gx + 3, gy, gz, 0, 0, 4);
+        machines.add(1, gx, gy, gz + 2, 0, 5, 3);
+        machines.add(2, gx + 1, gy, gz + 2, 0, 0, 4);
+        machines.add(4, gx + 2, gy, gz + 2, 0, 0, 4);
+        zones.push((gx as Float) + 2.0f); zones.push((gy as Float) + 2.0f); zones.push((gz as Float) + 1.5f);
+        zones.push(4.0f); zones.push(4.0f); zones.push(3.0f); zones.push(8.0f);
+        sync_zones(&mut scape, &mut mixer, &zones);
+    }
+    var cam = Cam3 { tx: player.x, ty: player.y, tz: player.z, yaw: 0.75f, pitch: 0.55f, dist: 9.0f };
+    var slot = 3;
+    var place_dir = 0;
+    var note = 0;
+    var period = 4;
+    var playing = true;
+    var sound_on = true;
+    var log = false;
+    var global_volume = 0.6f;
+    var show_craft = true;
+    var next_tick = mixer.position() + mixer.frames(0.3f);
+    let horizon = mixer.frames(0.085f);
+    var tick_frames = mixer.frames(0.5f);
+    var area_corner_set = false;
+    var area_x = 0;
+    var area_y = 0;
+    var area_z = 0;
+    var dirty = false;
+    var last_save_ms = EnvH::currentTimeMillis();
+    var last_ns = EnvH::nanoTime();
+    var mouse_was_down = false;
+    var prev_mx = -1.0f;
+    var prev_my = -1.0f;
+    var frame_no = 0;
+    var action_cooldown = 0;
+    // test hooks
+    if EnvH::getenv("HF_MUTE") != null { sound_on = false; }
+    if EnvH::getenv("HF_LOG") != null { log = true; }
+    let snapshot_path = EnvH::getenv("HF_SNAPSHOT");
+    var snapshot_frame = 120;
+    let snapshot_frame_text = EnvH::getenv("HF_SNAPSHOT_FRAME");
+    if snapshot_frame_text != null { snapshot_frame = JIntegerH::parseInt(snapshot_frame_text); }
+    var autoclose_ms = 0L;
+    let autoclose_text = EnvH::getenv("HF_AUTOCLOSE");
+    if autoclose_text != null { autoclose_ms = (JIntegerH::parseInt(autoclose_text) as Long) * 1000L; }
+    let started_ms = EnvH::currentTimeMillis();
+
+    while !window.should_close() {
+        let now_ns = EnvH::nanoTime();
+        var dt = ((now_ns - last_ns) as Float) / 1000000000.0f;
+        last_ns = now_ns;
+        if dt > 0.05f { dt = 0.05f; }
+
+        window.clear(0.84f, 0.81f, 0.89f);
+        input.update_mouse(&window);
+        let mouse_x = input.mouse_x;
+        let mouse_y = input.mouse_y;
+        let mouse_down = input.mouse_button_down(&window, INPUT_MOUSE_LEFT);
+        let right_down = input.mouse_button_down(&window, INPUT_MOUSE_RIGHT);
+        let pressed = mouse_down && !mouse_was_down;
+        mouse_was_down = mouse_down;
+        var mdx = 0.0f;
+        var mdy = 0.0f;
+        if prev_mx >= 0.0f {
+            mdx = mouse_x - prev_mx;
+            mdy = mouse_y - prev_my;
+        }
+        prev_mx = mouse_x;
+        prev_my = mouse_y;
+        let wheel = input.scroll;
+
+        // the beat clock: the factory ticks once per beat, on exact frames of the audio clock
+        mixer.update();
+        tick_frames = mixer.frames(60.0f / bpm);
+        if playing {
+            while mixer.position() + horizon >= next_tick {
+                machines.tick(&mut mixer, &mut scape, &ids, next_tick, sound_on, log);
+                next_tick = next_tick + tick_frames;
+            }
+        } else {
+            next_tick = mixer.position() + mixer.frames(0.3f);
+        }
+        var phase = 1.0f;
+        if playing {
+            phase = ((mixer.position() - (next_tick - tick_frames - tick_frames)) as Float) / (tick_frames as Float);
+            if phase < 0.0f { phase = 0.0f; }
+            if phase > 1.0f { phase = 1.0f; }
+        }
+
+        // keys: the hotbar, rotating, cycling settings
+        var k = 0;
+        while k < 10 {
+            if input.just_pressed(&window, 49 + k) { slot = k + 1; }
+            k = k + 1;
+        }
+        if input.just_pressed(&window, 45) { slot = 11; }
+        if input.just_pressed(&window, 82) { place_dir = (place_dir + 1) % 4; }
+        if input.just_pressed(&window, 80) { playing = !playing; }
+        if input.just_pressed(&window, 258) { show_craft = !show_craft; }
+
+        // walking: relative to the camera
+        var walk_f = 0.0f;
+        var walk_r = 0.0f;
+        if window.is_key_down(87) || window.is_key_down(265) { walk_f = walk_f + 1.0f; }
+        if window.is_key_down(83) || window.is_key_down(264) { walk_f = walk_f - 1.0f; }
+        if window.is_key_down(68) || window.is_key_down(262) { walk_r = walk_r + 1.0f; }
+        if window.is_key_down(65) || window.is_key_down(263) { walk_r = walk_r - 1.0f; }
+        if walk_f != 0.0f && walk_r != 0.0f { walk_f = walk_f * 0.7071f; walk_r = walk_r * 0.7071f; }
+        let yaw_c = Math::cos(cam.yaw as Double) as Float;
+        let yaw_s = Math::sin(cam.yaw as Double) as Float;
+        // forward on the ground is away from the camera: (-cos, -sin); right is (sin, -cos)
+        player.vx = (walk_f * (0.0f - yaw_c) + walk_r * yaw_s) * 5.5f;
+        player.vz = (walk_f * (0.0f - yaw_s) + walk_r * (0.0f - yaw_c)) * 5.5f;
+        if window.is_key_down(32) && player.grounded { player.vy = 8.6f; }
+        player.step(&world, dt);
+        // (fell off the island: back to the start)
+        if player.y < -10.0f {
+            player.x = spawn_x;
+            player.z = spawn_z;
+            player.y = (world.surface_y(spawn_x as Int, spawn_z as Int) as Float) + 1.0f;
+            player.vy = 0.0f;
+        }
+        cam.tx = player.x;
+        cam.ty = player.y + 0.6f;
+        cam.tz = player.z;
+        world.update(player.x, player.z, 1, 2);
+
+        // the listener is the player; its right ear points the way the camera's right does
+        scape.update(&mut mixer, player.x, player.y, player.z, yaw_s, 0.0f - yaw_c);
+        var bed = global_volume;
+        if !sound_on { bed = 0.0f; }
+        mixer.set_bus_gain(0, bed);
+
+        // what the mouse points at: a machine or a block within reach
+        let ray = mouse_ray(&cam, win_w as Float, win_h as Float, mouse_x, mouse_y);
+        let bhit = world.raycast(ray.ox, ray.oy, ray.oz, ray.dx, ray.dy, ray.dz, 40.0f);
+        var aim_machine = -1;
+        var max_t = 40.0f;
+        if bhit.hit { max_t = bhit.t; }
+        var tm = 0.0f;
+        while tm < max_t && aim_machine < 0 {
+            let mx = floor_i(ray.ox + ray.dx * tm);
+            let my = floor_i(ray.oy + ray.dy * tm);
+            let mz = floor_i(ray.oz + ray.dz * tm);
+            aim_machine = machines.find(mx, my, mz);
+            tm = tm + 0.15f;
+        }
+        var aim_ok = false;
+        var aim_x = 0;
+        var aim_y = 0;
+        var aim_z = 0;
+        var aim_nx = 0;
+        var aim_ny = 0;
+        var aim_nz = 0;
+        if aim_machine >= 0 {
+            aim_x = machines.x.get(aim_machine); aim_y = machines.y.get(aim_machine); aim_z = machines.z.get(aim_machine);
+            aim_ok = true;
+        } else if bhit.hit {
+            aim_x = bhit.x; aim_y = bhit.y; aim_z = bhit.z;
+            aim_nx = bhit.nx; aim_ny = bhit.ny; aim_nz = bhit.nz;
+            aim_ok = true;
+        }
+        // within reach of the player
+        if aim_ok {
+            let rx = (aim_x as Float) + 0.5f - player.x;
+            let ry = (aim_y as Float) + 0.5f - player.y;
+            let rz = (aim_z as Float) + 0.5f - player.z;
+            if rx * rx + ry * ry + rz * rz > 100.0f { aim_ok = false; }
+        }
+
+        // the panels
+        ui.begin(mouse_x, mouse_y, mouse_down, wheel);
+        ui.begin_panel("Foundry", 12.0f, 12.0f, 250.0f, 460.0f);
+        if show_craft {
+            ui.heading("Craft");
+            var r = 0;
+            while r < 4 {
+                var label = "{recipe_count(r)} {item_name(recipe_makes(r))}";
+                label = "{label}: {recipe_cost(r, 0)} stone";
+                if recipe_cost(r, 1) > 0 { label = "{label} + brassite"; }
+                if recipe_cost(r, 2) > 0 { label = "{label} + resonite"; }
+                if recipe_cost(r, 3) > 0 { label = "{label} + chimeite"; }
+                if can_craft(&inventory, r) {
+                    if ui.button(label) { craft(&mut inventory, r); dirty = true; }
+                } else {
+                    ui.label_colored(label, 5);
+                }
+                r = r + 1;
+            }
+            ui.separator();
+        }
+        ui.heading("Settings");
+        note = ui_round(ui.slider("Source note", note as Float, 0.0f, 7.0f));
+        period = ui_round(ui.slider("Source every", period as Float, 1.0f, 8.0f));
+        bpm = ui.slider("Tempo", bpm, 60.0f, 240.0f);
+        var dir_name = "east";
+        if place_dir == 1 { dir_name = "south"; }
+        if place_dir == 2 { dir_name = "west"; }
+        if place_dir == 3 { dir_name = "north"; }
+        ui.row(2);
+        if ui.button("Rotate (R)") { place_dir = (place_dir + 1) % 4; }
+        ui.label_colored("faces {dir_name}", 3);
+        ui.row(2);
+        var play_label = "Pause";
+        if !playing { play_label = "Play"; }
+        if ui.button_primary(play_label) { playing = !playing; }
+        if ui.button("Save") {
+            if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { status = "saved"; dirty = false; }
+        }
+        sound_on = ui.checkbox("Sound", sound_on);
+        ui.label_colored("beat {machines.beats}  late {mixer.late}", 3);
+        if status.length() > 0 { ui.label_colored(status, 2); }
+        ui.end_panel();
+
+        ui.begin_panel("Music", 870.0f, 12.0f, 218.0f, 260.0f);
+        global_volume = ui.slider("Global bed", global_volume, 0.0f, 1.0f);
+        ui.separator();
+        if zones.length() > 0 {
+            ui.label_colored("heard from here:", 3);
+            var zl = 0;
+            while zl < zones.length() / 7 && zl < 6 {
+                ui.progress(scape.zone_gain(zl), "area {zl + 1}");
+                zl = zl + 1;
+            }
+        } else {
+            ui.label_colored("no areas: pick the", 3);
+            ui.label_colored("area marker (-) and", 3);
+            ui.label_colored("click two corners", 3);
+        }
+        ui.end_panel();
+
+        // the hotbar
+        ui.begin_panel("Pockets", 12.0f, 590.0f, 1076.0f, 118.0f);
+        ui.row(11);
+        var hs = 1;
+        while hs <= 11 {
+            var label = "{hs % 10} {item_name(hs)}";
+            if hs <= 10 { label = "{label} {inventory.get(hs)}"; }
+            if ui.tab(label, slot == hs) { slot = hs; }
+            hs = hs + 1;
+        }
+        ui.end_panel();
+
+        let over_ui = ui.wants_mouse();
+        if !over_ui && wheel != 0.0f {
+            cam.dist = cam.dist * (1.0f - 0.1f * wheel);
+            if cam.dist < 3.0f { cam.dist = 3.0f; }
+            if cam.dist > 30.0f { cam.dist = 30.0f; }
+        }
+        if right_down && !over_ui {
+            cam.yaw = cam.yaw + mdx * 0.01f;
+            cam.pitch = cam.pitch + mdy * 0.01f;
+            if cam.pitch > 1.5f { cam.pitch = 1.5f; }
+            if cam.pitch < -0.3f { cam.pitch = -0.3f; }
+        }
+
+        // using the hotbar item (left click) and digging (F or middle click... F): blocks are placed on the face aimed at, machines in the empty cell next to it
+        if action_cooldown > 0 { action_cooldown = action_cooldown - 1; }
+        let want_use = mouse_down && !over_ui;
+        let want_dig = window.is_key_down(70);
+        if aim_ok && action_cooldown == 0 && want_dig {
+            if aim_machine >= 0 {
+                // a machine goes back into the pockets
+                let mk = machines.kind.get(aim_machine);
+                inventory.set(6 + mk, inventory.get(6 + mk) + 1);
+                machines.remove_at(aim_machine);
+                dirty = true;
+            } else {
+                let broken = world.get(aim_x, aim_y, aim_z);
+                world.set(aim_x, aim_y, aim_z, 0);
+                if broken > 0 && broken <= 6 { inventory.set(broken, inventory.get(broken) + 1); }
+                dirty = true;
+            }
+            action_cooldown = 8;
+        } else if aim_ok && action_cooldown == 0 && want_use && (pressed || slot <= 6) {
+            var tx = aim_x + aim_nx;
+            var ty = aim_y + aim_ny;
+            var tz = aim_z + aim_nz;
+            // the cell to put something in must be free of blocks, machines and the player
+            let pdx = player.x - ((tx as Float) + 0.5f);
+            let pdy = player.y - ((ty as Float) + 0.5f);
+            let pdz = player.z - ((tz as Float) + 0.5f);
+            let on_player = abs_f(pdx) < 0.8f && pdy > -1.4f && pdy < 1.4f && abs_f(pdz) < 0.8f;
+            if aim_machine >= 0 {
+                // pointing at a machine with an item in hand: turn it (belts, sources) instead
+                if pressed && (machines.kind.get(aim_machine) <= 2) {
+                    machines.dir.set(aim_machine, (machines.dir.get(aim_machine) + 1) % 4);
+                    dirty = true;
+                }
+            } else if slot <= 6 {
+                if inventory.get(slot) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
+                    world.set(tx, ty, tz, slot);
+                    inventory.set(slot, inventory.get(slot) - 1);
+                    dirty = true;
+                    action_cooldown = 8;
+                }
+            } else if slot <= 10 {
+                if pressed && inventory.get(slot) > 0 && world.get(tx, ty, tz) == 0 && machines.find(tx, ty, tz) < 0 && !on_player {
+                    machines.add(slot - 6, tx, ty, tz, place_dir, note, period);
+                    inventory.set(slot, inventory.get(slot) - 1);
+                    dirty = true;
+                }
+            } else if pressed {
+                // the area marker: two corners make an area (the second click also sets its height: 8 blocks over the higher corner)
+                if !area_corner_set {
+                    area_corner_set = true;
+                    area_x = tx;
+                    area_y = ty;
+                    area_z = tz;
+                    status = "now click the opposite corner";
+                } else {
+                    area_corner_set = false;
+                    var x0 = area_x; if tx < x0 { x0 = tx; }
+                    var x1 = tx; if area_x > x1 { x1 = area_x; }
+                    var z0 = area_z; if tz < z0 { z0 = tz; }
+                    var z1 = tz; if area_z > z1 { z1 = area_z; }
+                    var y0 = area_y; if ty < y0 { y0 = ty; }
+                    var y1 = ty; if area_y > y1 { y1 = area_y; }
+                    if zones.length() / 7 < 12 {
+                        zones.push(((x0 + x1 + 1) as Float) * 0.5f); zones.push(((y0 + y1 + 9) as Float) * 0.5f - 2.0f); zones.push(((z0 + z1 + 1) as Float) * 0.5f);
+                        zones.push(((x1 - x0 + 1) as Float) * 0.5f); zones.push(((y1 - y0 + 9) as Float) * 0.5f + 2.0f); zones.push(((z1 - z0 + 1) as Float) * 0.5f);
+                        zones.push(8.0f);
+                        sync_zones(&mut scape, &mut mixer, &zones);
+                        status = "made area {zones.length() / 7}";
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        // U removes the area the player stands in
+        if input.just_pressed(&window, 85) {
+            var zr = zones.length() / 7 - 1;
+            var removed = false;
+            while zr >= 0 && !removed {
+                if abs_f(player.x - zones.get(zr * 7)) <= zones.get(zr * 7 + 3) && abs_f(player.z - zones.get(zr * 7 + 2)) <= zones.get(zr * 7 + 5) {
+                    var rm = 0;
+                    while rm < 7 { zones.remove(zr * 7); rm = rm + 1; }
+                    removed = true;
+                    sync_zones(&mut scape, &mut mixer, &zones);
+                    status = "removed an area";
+                    dirty = true;
+                }
+                zr = zr - 1;
+            }
+        }
+        // saved every 20 seconds while there are changes, and on the way out
+        if dirty && EnvH::currentTimeMillis() - last_save_ms > 20000L {
+            if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { dirty = false; }
+            last_save_ms = EnvH::currentTimeMillis();
+        }
+
+        // drawing
+        let proj = Mat4::perspective(45.0f * 3.14159265f / 180.0f, (win_w as Float) / (win_h as Float), 0.1f, 400.0f);
+        let eye = cam.eye();
+        let view = Mat4::look_at(&eye, &Vec3 { x: cam.tx, y: cam.ty, z: cam.tz }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
+        let vp = proj.multiply(&view);
+        GL11::glEnable(2929);
+        // the blocks (with their shaded corners)
+        ao.use_program();
+        ao.set_mat4("uMVP", &vp);
+        ao.set_mat4("uModel", &Mat4::identity());
+        ao.set_vec3("uLightDir", &Vec3 { x: -0.4f, y: -1.0f, z: -0.3f });
+        ao.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
+        ao.set_vec3("uViewPos", &eye);
+        ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
+        ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
+        atlas.bind();
+        world.draw();
+        // everything else is drawn with the plain lit shader
+        lit.use_program();
+        lit.set_vec3("uLightDir", &Vec3 { x: -0.4f, y: -1.0f, z: -0.3f });
+        lit.set_vec3("uLightColor", &Vec3 { x: 1.0f, y: 0.97f, z: 0.9f });
+        lit.set_vec3("uViewPos", &eye);
+        lit.set_vec3("uAmbient", &Vec3 { x: 0.50f, y: 0.47f, z: 0.58f });
+        white.bind();
+        draw_machines(&lit, &cube, &vp, &machines, phase, mixer.position(), 44100.0f);
+        // the player
+        draw_box(&lit, &cube, &vp, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
+        draw_box(&lit, &cube, &vp, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
+        // the areas: a frame round each, mint
+        var zd = 0;
+        while zd < zones.length() / 7 {
+            let zx = zones.get(zd * 7); let zy = zones.get(zd * 7 + 1); let zz = zones.get(zd * 7 + 2);
+            let zhx = zones.get(zd * 7 + 3); let zhy = zones.get(zd * 7 + 4); let zhz = zones.get(zd * 7 + 5);
+            let g = scape.zone_gain(zd);
+            draw_frame(&lit, &cube, &vp, zx - zhx, zy - zhy, zz - zhz, zx + zhx, zy + zhy, zz + zhz, 0.05f, &Vec3 { x: 0.35f + 0.4f * g, y: 0.62f + 0.3f * g, z: 0.5f + 0.2f * g });
+            zd = zd + 1;
+        }
+        if area_corner_set { draw_frame(&lit, &cube, &vp, (area_x as Float), (area_y as Float), (area_z as Float), (area_x as Float) + 1.0f, (area_y as Float) + 1.0f, (area_z as Float) + 1.0f, 0.05f, &Vec3 { x: 1.0f, y: 0.8f, z: 0.3f }); }
+        // the cell aimed at
+        if aim_ok && !over_ui {
+            draw_frame(&lit, &cube, &vp, (aim_x as Float) - 0.01f, (aim_y as Float) - 0.01f, (aim_z as Float) - 0.01f, (aim_x as Float) + 1.01f, (aim_y as Float) + 1.01f, (aim_z as Float) + 1.01f, 0.03f, &Vec3 { x: 1.0f, y: 0.55f, z: 1.5f });
+        }
+
+        ui.end();
+        frame_no = frame_no + 1;
+        if snapshot_path != null && frame_no == snapshot_frame { save_snapshot(snapshot_path, win_w, win_h); }
+        window.present();
+        if autoclose_ms > 0L && EnvH::currentTimeMillis() - started_ms > autoclose_ms { window.request_close(); }
+    }
+    if dirty { foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player); }
+    mixer.close();
+}
+
+fn ui_round(v: Float) -> Int {
+    return (v + 0.5f) as Int;
+}
