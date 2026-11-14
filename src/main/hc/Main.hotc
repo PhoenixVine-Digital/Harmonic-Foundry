@@ -876,6 +876,33 @@ fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, zones: &Vec<Float>) {
 
 fn main() {
     var eng = Engine::start("Harmonic Foundry", 1100, 720);
+    // what the player can do, on keyboard and on a controller (the cursor still aims, so placing and using stay on the mouse)
+    let act_forward = eng.actions.add("forward");
+    eng.actions.bind_key_axis(act_forward, 87, 83);
+    eng.actions.bind_key_axis(act_forward, 265, 264);
+    eng.actions.bind_pad_axis(act_forward, PAD_AXIS_LY, -1);
+    let act_right = eng.actions.add("right");
+    eng.actions.bind_key_axis(act_right, 68, 65);
+    eng.actions.bind_key_axis(act_right, 262, 263);
+    eng.actions.bind_pad_axis(act_right, PAD_AXIS_LX, 1);
+    let act_jump = eng.actions.add("jump");
+    eng.actions.bind_key(act_jump, 32);
+    eng.actions.bind_pad_button(act_jump, PAD_A);
+    let act_dig = eng.actions.add("dig");
+    eng.actions.bind_key(act_dig, 70);
+    eng.actions.bind_pad_button(act_dig, PAD_X);
+    eng.actions.bind_pad_axis(act_dig, PAD_AXIS_RT, 1);
+    let act_wave = eng.actions.add("wave");
+    eng.actions.bind_key(act_wave, 86);
+    eng.actions.bind_pad_button(act_wave, PAD_Y);
+    let act_look_x = eng.actions.add("look_x");
+    eng.actions.bind_pad_axis(act_look_x, PAD_AXIS_RX, 1);
+    let act_look_y = eng.actions.add("look_y");
+    eng.actions.bind_pad_axis(act_look_y, PAD_AXIS_RY, 1);
+    let act_slot_next = eng.actions.add("slot_next");
+    eng.actions.bind_pad_button(act_slot_next, PAD_RB);
+    let act_slot_prev = eng.actions.add("slot_prev");
+    eng.actions.bind_pad_button(act_slot_prev, PAD_LB);
     let win_w = eng.width;
     let win_h = eng.height;
     // the light on the machines and the player, and the look of the distance: a haze into the sky colour and darker corners
@@ -1200,12 +1227,12 @@ fn main() {
         // walking: relative to the camera
         var walk_f = 0.0f;
         var walk_r = 0.0f;
-        if eng.key_down(87) || eng.key_down(265) { walk_f = walk_f + 1.0f; }
-        if eng.key_down(83) || eng.key_down(264) { walk_f = walk_f - 1.0f; }
-        if eng.key_down(68) || eng.key_down(262) { walk_r = walk_r + 1.0f; }
-        if eng.key_down(65) || eng.key_down(263) { walk_r = walk_r - 1.0f; }
+        walk_f = eng.actions.value(act_forward);
+        walk_r = eng.actions.value(act_right);
         if hf_autowalk { walk_f = 1.0f; }
-        if walk_f != 0.0f && walk_r != 0.0f { walk_f = walk_f * 0.7071f; walk_r = walk_r * 0.7071f; }
+        // diagonals are no faster than straight (a stick can push as far as 1 in both directions at once)
+        let walk_len = MathH::sqrt((walk_f * walk_f + walk_r * walk_r) as Double) as Float;
+        if walk_len > 1.0f { walk_f = walk_f / walk_len; walk_r = walk_r / walk_len; }
         let yaw_c = Math::cos(cam_yaw as Double) as Float;
         let yaw_s = Math::sin(cam_yaw as Double) as Float;
         // forward on the ground is away from the camera: (-cos, -sin); right is (sin, -cos)
@@ -1214,8 +1241,8 @@ fn main() {
         if player.wet { walk_speed = 3.2f; }
         player.vx = (walk_f * (0.0f - yaw_c) + walk_r * yaw_s) * walk_speed;
         player.vz = (walk_f * (0.0f - yaw_s) + walk_r * (0.0f - yaw_c)) * walk_speed;
-        if (eng.key_down(32) || (hf_pose == "jump" && eng.frame == 40)) && player.grounded { player.vy = 8.6f; }
-        if eng.key_down(32) && player.wet && !player.grounded { player.vy = 4.0f; }
+        if (eng.actions.down(act_jump) || (hf_pose == "jump" && eng.frame == 40)) && player.grounded { player.vy = 8.6f; }
+        if eng.actions.down(act_jump) && player.wet && !player.grounded { player.vy = 4.0f; }
         player.step(&world, dt);
         // the character turns to face where it goes, walks when it moves on the ground, and waves on V
         let ground_speed = player.vx * player.vx + player.vz * player.vz;
@@ -1230,7 +1257,7 @@ fn main() {
         mover.play_in(&puppet, anim, 0.2f);
         mover.match_speed(&puppet, MathH::sqrt(ground_speed as Double) as Float, 1.8f);
         mover.update(dt);
-        if eng.key_pressed(86) || (hf_autowalk && eng.frame == 60) {
+        if eng.actions.pressed(act_wave) || (hf_autowalk && eng.frame == 60) {
             wave.start(anim_wave, 0.15f);
             wave_left = puppet.animation_length(anim_wave);
         }
@@ -1506,6 +1533,13 @@ fn main() {
             if cam_dist < 3.0f { cam_dist = 3.0f; }
             if cam_dist > 30.0f { cam_dist = 30.0f; }
         }
+        // the right stick turns the camera
+        cam_yaw = cam_yaw + eng.actions.value(act_look_x) * 2.6f * dt;
+        cam_pitch = cam_pitch - eng.actions.value(act_look_y) * 1.6f * dt;
+        if cam_pitch > 1.5f { cam_pitch = 1.5f; }
+        if cam_pitch < -0.3f { cam_pitch = -0.3f; }
+        if eng.actions.pressed(act_slot_next) { slot = slot % 14 + 1; }
+        if eng.actions.pressed(act_slot_prev) { slot = (slot + 12) % 14 + 1; }
         if right_down && !over_ui {
             cam_yaw = cam_yaw + mdx * 0.01f;
             cam_pitch = cam_pitch + mdy * 0.01f;
@@ -1516,7 +1550,7 @@ fn main() {
         // using the hotbar item (left click) and digging (F or middle click... F): blocks are placed on the face aimed at, machines in the empty cell next to it
         if action_cooldown > 0 { action_cooldown = action_cooldown - 1; }
         let want_use = mouse_down && !over_ui;
-        let want_dig = eng.key_down(70);
+        let want_dig = eng.actions.down(act_dig);
         // digging a block takes time (ore the longest) and shows its progress; a machine comes back at once
         if !(want_dig && aim_ok && aim_machine < 0) { dig_t = 0.0f; }
         if aim_ok && action_cooldown == 0 && want_dig && aim_machine >= 0 {
