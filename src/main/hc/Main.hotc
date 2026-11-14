@@ -1026,7 +1026,10 @@ fn main() {
     var global_volume = 0.6f;
     var show_craft = true;
     var show_help = !loaded.ok;
-    var next_tick = eng.mixer.position() + eng.mixer.frames(0.3f);
+    // the factory's clock: the sound card's frame count, or, in a snapshot run, a made-up one that steps evenly with the frames (so a picture comes out the same
+    // every time, whatever the machine's timing)
+    var clock_pos = eng.mixer.position();
+    var next_tick = clock_pos + eng.mixer.frames(0.3f);
     let horizon = eng.mixer.frames(0.085f);
     var tick_frames = eng.mixer.frames(0.5f);
     var area_corner_set = false;
@@ -1055,6 +1058,8 @@ fn main() {
     if EnvH::getenv("HF_MUTE") != null || EnvH::getenv("ENGINE_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
     while eng.begin_frame() {
+        clock_pos = eng.mixer.position();
+        if eng.snapshot_path != null { clock_pos = ((eng.frame as Long) + 1L) * 735L; }
         let dt = eng.dt;
         let mouse_x = eng.mouse_x;
         let mouse_y = eng.mouse_y;
@@ -1075,16 +1080,16 @@ fn main() {
         // the beat clock: the factory ticks once per beat, on exact frames of the audio clock
         tick_frames = eng.mixer.frames(60.0f / bpm);
         if playing {
-            while eng.mixer.position() + horizon >= next_tick {
+            while clock_pos + horizon >= next_tick {
                 machines.tick(&songs, &mut eng.mixer, &mut eng.scape, &ids, next_tick, sound_on, log);
                 next_tick = next_tick + tick_frames;
             }
         } else {
-            next_tick = eng.mixer.position() + eng.mixer.frames(0.3f);
+            next_tick = clock_pos + eng.mixer.frames(0.3f);
         }
         var phase = 1.0f;
         if playing {
-            phase = ((eng.mixer.position() - (next_tick - tick_frames - tick_frames)) as Float) / (tick_frames as Float);
+            phase = ((clock_pos - (next_tick - tick_frames - tick_frames)) as Float) / (tick_frames as Float);
             if phase < 0.0f { phase = 0.0f; }
             if phase > 1.0f { phase = 1.0f; }
         }
@@ -1445,14 +1450,14 @@ fn main() {
             chip_t = chip_t - dt;
             if chip_t <= 0.0f && sound_on {
                 chip_t = 0.16f;
-                let cv = eng.scape.play_at_point(&mut eng.mixer, chip_id, eng.mixer.position(), cx, cy, cz, 0.5f);
+                let cv = eng.scape.play_at_point(&mut eng.mixer, chip_id, clock_pos, cx, cy, cz, 0.5f);
             }
             if dig_t >= dig_time(target) {
                 world.set(aim_x, aim_y, aim_z, 0);
                 var pocket = target;
                 if target >= 7 { pocket = target + 8; }
                 if target > 0 && pocket < inventory.length() { inventory.set(pocket, inventory.get(pocket) + 1); }
-                if sound_on { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, eng.mixer.position(), cx, cy, cz, 0.8f); }
+                if sound_on { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, clock_pos, cx, cy, cz, 0.8f); }
                 if target >= 4 { status = "mined {item_name(target)}"; }
                 dirty = true;
                 dig_t = 0.0f;
@@ -1558,7 +1563,7 @@ fn main() {
         // an instrument that has just played lights up what is round it for a moment, in the colour of its note
         var lm = 0;
         while lm < machines.length() {
-            let glow = 1.0f - ((eng.mixer.position() - machines.pulse.get(lm)) as Float) / (44100.0f * 0.35f);
+            let glow = 1.0f - ((clock_pos - machines.pulse.get(lm)) as Float) / (44100.0f * 0.35f);
             if glow > 0.0f && glow <= 1.0f && machines.kind.get(lm) >= 3 {
                 let tint = note_tint(machines.note.get(lm));
                 eng.add_light((machines.x.get(lm) as Float) + 0.5f, (machines.y.get(lm) as Float) + 1.2f, (machines.z.get(lm) as Float) + 0.5f, 5.0f,
@@ -1581,7 +1586,7 @@ fn main() {
                 }
                 atlas.bind();
                 let pieces_seen = world.draw_visible(&eng.view_projection);
-                draw_machines(&eng, &machines, phase, eng.mixer.position(), 44100.0f);
+                draw_machines(&eng, &machines, phase, clock_pos, 44100.0f);
                 // the player
                 if puppet.ok {
                     // (the model is as tall as the box that collides: 1.8, with its feet at the bottom of it)
