@@ -1122,9 +1122,9 @@ fn main() {
         }
         // in the air (not in water) the jumping pose
         if !player.grounded && !player.wet { anim = anim_jump; }
-        mover.play(anim, 0.2f);
-        mover.speed = 1.0f;
-        if player.wet { mover.speed = 0.6f; }
+        // the step matches the speed (walking on land, wading in water): the feet stay planted as you go
+        mover.play_in(&puppet, anim, 0.2f);
+        mover.match_speed(&puppet, MathH::sqrt(ground_speed as Double) as Float, 1.8f);
         mover.update(dt);
         if eng.key_pressed(86) || (hf_autowalk && eng.frame == 60) {
             wave.start(anim_wave, 0.15f);
