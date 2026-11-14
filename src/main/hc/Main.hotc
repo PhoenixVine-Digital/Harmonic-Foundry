@@ -858,7 +858,6 @@ fn main() {
     eng.fx.fog_start = 26.0f;
     eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f;
     eng.fx.vignette = 0.35f;
-    var ui = Ui::new(14, win_w, win_h);
     let ao = lit_ao_shader();
     let atlas = Texture::load("assets/blocks.png");
     atlas.set_nearest();
@@ -878,7 +877,8 @@ fn main() {
     var player = Player { x: spawn_x, y: 40.0f, z: spawn_z, vx: 0.0f, vy: 0.0f, vz: 0.0f, grounded: false, wet: false };
 
     // the sound
-    var mixer = Mixer::open(44100, 50);
+    // the listener is the player, not the camera: the game places it itself
+    eng.auto_listener = false;
     var ids = Vec<Int> { data: [], len: 0 };
     var voice = 0;
     while voice < 2 {
@@ -886,7 +886,7 @@ fn main() {
         while n < 8 {
             var name = "pluck";
             if voice == 1 { name = "bell"; }
-            ids.push(mixer.load("assets/{name}_{n}.wav"));
+            ids.push(eng.mixer.load("assets/{name}_{n}.wav"));
             n = n + 1;
         }
         voice = voice + 1;
@@ -895,15 +895,14 @@ fn main() {
     while sw < 3 {
         var sn = 0;
         while sn < 8 {
-            ids.push(mixer.load("assets/synth_{sw}_{sn}.wav"));
+            ids.push(eng.mixer.load("assets/synth_{sw}_{sn}.wav"));
             sn = sn + 1;
         }
         sw = sw + 1;
     }
     let songs = songs_load("assets/songs.json");
-    var scape = Soundscape::new();
-    let ambient = mixer.load("assets/ambient.wav");
-    let ambient_voice = mixer.play_loop(0, ambient, 0.4f, 0.0f);
+    let ambient = eng.mixer.load("assets/ambient.wav");
+    let ambient_voice = eng.mixer.play_loop(0, ambient, 0.4f, 0.0f);
 
     // load a save, or start fresh on the first island
     var status = "";
@@ -914,7 +913,7 @@ fn main() {
         restored_player = loaded.has_player;
         status = "loaded {save_path(seed)}";
     }
-    sync_zones(&mut scape, &mut mixer, &zones);
+    sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
     // make the world around the player now, then drop the player onto the island
     let start = EnvH::currentTimeMillis();
     let first = world.update(player.x, player.z, 100000, 100000);
@@ -963,7 +962,7 @@ fn main() {
         machines.add(7, gx + 4, gy, gz + 4, 0, 1, 1);
         zones.push((gx as Float) + 2.0f); zones.push((gy as Float) + 2.0f); zones.push((gz as Float) + 1.5f);
         zones.push(4.0f); zones.push(4.0f); zones.push(3.0f); zones.push(8.0f);
-        sync_zones(&mut scape, &mut mixer, &zones);
+        sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
     }
     if EnvH::getenv("HF_DROP") != null {
         player.x = player.x + (JIntegerH::parseInt(EnvH::getenv("HF_DROP")) as Float);
@@ -990,9 +989,9 @@ fn main() {
     var global_volume = 0.6f;
     var show_craft = true;
     var show_help = !loaded.ok;
-    var next_tick = mixer.position() + mixer.frames(0.3f);
-    let horizon = mixer.frames(0.085f);
-    var tick_frames = mixer.frames(0.5f);
+    var next_tick = eng.mixer.position() + eng.mixer.frames(0.3f);
+    let horizon = eng.mixer.frames(0.085f);
+    var tick_frames = eng.mixer.frames(0.5f);
     var area_corner_set = false;
     var area_x = 0;
     var area_y = 0;
@@ -1008,10 +1007,10 @@ fn main() {
     var dig_z = 0;
     var dig_t = 0.0f;
     var chip_t = 0.0f;
-    let chip_id = mixer.load("assets/chip.wav");
-    let break_id = mixer.load("assets/break.wav");
+    let chip_id = eng.mixer.load("assets/chip.wav");
+    let break_id = eng.mixer.load("assets/break.wav");
     // test hooks
-    if EnvH::getenv("HF_MUTE") != null { sound_on = false; }
+    if EnvH::getenv("HF_MUTE") != null || EnvH::getenv("ENGINE_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
     while eng.begin_frame() {
         let dt = eng.dt;
@@ -1032,19 +1031,18 @@ fn main() {
         let wheel = eng.scroll;
 
         // the beat clock: the factory ticks once per beat, on exact frames of the audio clock
-        mixer.update();
-        tick_frames = mixer.frames(60.0f / bpm);
+        tick_frames = eng.mixer.frames(60.0f / bpm);
         if playing {
-            while mixer.position() + horizon >= next_tick {
-                machines.tick(&songs, &mut mixer, &mut scape, &ids, next_tick, sound_on, log);
+            while eng.mixer.position() + horizon >= next_tick {
+                machines.tick(&songs, &mut eng.mixer, &mut eng.scape, &ids, next_tick, sound_on, log);
                 next_tick = next_tick + tick_frames;
             }
         } else {
-            next_tick = mixer.position() + mixer.frames(0.3f);
+            next_tick = eng.mixer.position() + eng.mixer.frames(0.3f);
         }
         var phase = 1.0f;
         if playing {
-            phase = ((mixer.position() - (next_tick - tick_frames - tick_frames)) as Float) / (tick_frames as Float);
+            phase = ((eng.mixer.position() - (next_tick - tick_frames - tick_frames)) as Float) / (tick_frames as Float);
             if phase < 0.0f { phase = 0.0f; }
             if phase > 1.0f { phase = 1.0f; }
         }
@@ -1099,16 +1097,16 @@ fn main() {
         world.update(player.x, player.z, 1, 2);
 
         // the listener is the player; its right ear points the way the camera's right does
-        scape.update(&mut mixer, player.x, player.y, player.z, yaw_s, 0.0f - yaw_c);
+        eng.scape.update(&mut eng.mixer, player.x, player.y, player.z, yaw_s, 0.0f - yaw_c);
         var bed = global_volume;
         if !sound_on { bed = 0.0f; }
-        mixer.set_bus_gain(0, bed);
+        eng.mixer.set_bus_gain(0, bed);
         // under water (the camera is in water) everything sounds muffled
         var under = 0.0f;
         let eye_now = cam.eye();
         if world.get(floor_i(eye_now.x), floor_i(eye_now.y), floor_i(eye_now.z)) == 11 { under = 1.0f; }
         if under == 0.0f && player.wet { under = 0.5f; }
-        mixer.set_muffle(under);
+        eng.mixer.set_muffle(under);
 
         // what the mouse points at: a machine or a block within reach
         let ray = cam.ray(win_w as Float, win_h as Float, mouse_x, mouse_y);
@@ -1154,12 +1152,11 @@ fn main() {
         }
 
         // the panels
-        ui.begin(mouse_x, mouse_y, mouse_down, wheel);
-        ui.begin_panel("Foundry", 12.0f, 12.0f, 250.0f, 560.0f);
+        eng.ui.begin_panel("Foundry", 12.0f, 12.0f, 250.0f, 560.0f);
         if show_craft {
-            ui.heading("Craft");
-            ui.label_colored("st stone, br brassite,", 3);
-            ui.label_colored("re resonite, ch chimeite", 3);
+            eng.ui.heading("Craft");
+            eng.ui.label_colored("st stone, br brassite,", 3);
+            eng.ui.label_colored("re resonite, ch chimeite", 3);
             var r = 0;
             while r < 7 {
                 var label = "{item_name(recipe_makes(r))} x{recipe_count(r)}: {recipe_cost(r, 0)}st";
@@ -1167,31 +1164,31 @@ fn main() {
                 if recipe_cost(r, 2) > 0 { label = "{label} {recipe_cost(r, 2)}re"; }
                 if recipe_cost(r, 3) > 0 { label = "{label} {recipe_cost(r, 3)}ch"; }
                 if can_craft(&inventory, r) {
-                    if ui.button(label) { craft(&mut inventory, r); dirty = true; }
+                    if eng.ui.button(label) { craft(&mut inventory, r); dirty = true; }
                 } else {
-                    ui.label_colored(label, 5);
+                    eng.ui.label_colored(label, 5);
                 }
                 r = r + 1;
             }
-            ui.separator();
+            eng.ui.separator();
         }
-        ui.heading("Settings");
-        note = ui_round(ui.slider("Source note", note as Float, 0.0f, 7.0f));
-        period = ui_round(ui.slider("Source every", period as Float, 1.0f, 8.0f));
-        synth_wave = ui_round(ui.slider("Synth wave", synth_wave as Float, 0.0f, 2.0f));
-        ui.separator();
+        eng.ui.heading("Settings");
+        note = ui_round(eng.ui.slider("Source note", note as Float, 0.0f, 7.0f));
+        period = ui_round(eng.ui.slider("Source every", period as Float, 1.0f, 8.0f));
+        synth_wave = ui_round(eng.ui.slider("Synth wave", synth_wave as Float, 0.0f, 2.0f));
+        eng.ui.separator();
         var ed_label = "new sequencers play:";
         if selected_seq >= 0 && selected_seq < machines.length() && machines.kind.get(selected_seq) == 6 { ed_label = "editing the sequencer (E)"; } else { selected_seq = -1; }
-        ui.label_colored(ed_label, 3);
+        eng.ui.label_colored(ed_label, 3);
         var prow = 0;
         while prow < 2 {
-            ui.row(4);
+            eng.ui.row(4);
             var pcol = 0;
             while pcol < 4 {
                 let pk = prow * 4 + pcol;
                 var pl = "{pk + 1}:-";
                 if pat.get(pk) >= 0 { pl = "{pk + 1}:{pat.get(pk) + 1}"; }
-                if ui.button(pl) {
+                if eng.ui.button(pl) {
                     var nv = pat.get(pk) + 1;
                     if nv > 7 { nv = -1; }
                     pat.set(pk, nv);
@@ -1203,74 +1200,74 @@ fn main() {
         }
         var song_max = songs.names.length() - 1;
         if song_max < 1 { song_max = 1; }
-        song_sel = ui_round(ui.slider("MIDI song", song_sel as Float, 0.0f, song_max as Float));
-        if song_sel < songs.names.length() { ui.label_colored(songs.names.get(song_sel), 3); }
-        midi_voice = ui_round(ui.slider("MIDI voice", midi_voice as Float, 0.0f, 4.0f));
-        bpm = ui.slider("Tempo", bpm, 60.0f, 240.0f);
+        song_sel = ui_round(eng.ui.slider("MIDI song", song_sel as Float, 0.0f, song_max as Float));
+        if song_sel < songs.names.length() { eng.ui.label_colored(songs.names.get(song_sel), 3); }
+        midi_voice = ui_round(eng.ui.slider("MIDI voice", midi_voice as Float, 0.0f, 4.0f));
+        bpm = eng.ui.slider("Tempo", bpm, 60.0f, 240.0f);
         var dir_name = "east";
         if place_dir == 1 { dir_name = "south"; }
         if place_dir == 2 { dir_name = "west"; }
         if place_dir == 3 { dir_name = "north"; }
-        ui.row(2);
-        if ui.button("Rotate (R)") { place_dir = (place_dir + 1) % 4; }
-        ui.label_colored("faces {dir_name}", 3);
-        ui.row(2);
+        eng.ui.row(2);
+        if eng.ui.button("Rotate (R)") { place_dir = (place_dir + 1) % 4; }
+        eng.ui.label_colored("faces {dir_name}", 3);
+        eng.ui.row(2);
         var play_label = "Pause";
         if !playing { play_label = "Play"; }
-        if ui.button_primary(play_label) { playing = !playing; }
-        if ui.button("Save") {
+        if eng.ui.button_primary(play_label) { playing = !playing; }
+        if eng.ui.button("Save") {
             if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { status = "saved"; dirty = false; }
         }
-        sound_on = ui.checkbox("Sound", sound_on);
-        ui.label_colored("beat {machines.beats}  late {mixer.late}", 3);
-        if status.length() > 0 { ui.label_colored(status, 2); }
-        ui.end_panel();
+        sound_on = eng.ui.checkbox("Sound", sound_on);
+        eng.ui.label_colored("beat {machines.beats}  late {eng.mixer.late}", 3);
+        if status.length() > 0 { eng.ui.label_colored(status, 2); }
+        eng.ui.end_panel();
 
-        ui.begin_panel("Music", 870.0f, 12.0f, 218.0f, 260.0f);
-        global_volume = ui.slider("Global bed", global_volume, 0.0f, 1.0f);
-        ui.separator();
+        eng.ui.begin_panel("Music", 870.0f, 12.0f, 218.0f, 260.0f);
+        global_volume = eng.ui.slider("Global bed", global_volume, 0.0f, 1.0f);
+        eng.ui.separator();
         if zones.length() > 0 {
-            ui.label_colored("heard from here:", 3);
+            eng.ui.label_colored("heard from here:", 3);
             var zl = 0;
             while zl < zones.length() / 7 && zl < 6 {
-                ui.progress(scape.zone_gain(zl), "area {zl + 1}");
+                eng.ui.progress(eng.scape.zone_gain(zl), "area {zl + 1}");
                 zl = zl + 1;
             }
         } else {
-            ui.label_colored("no areas: pick the", 3);
-            ui.label_colored("area marker (]) and", 3);
-            ui.label_colored("click two corners", 3);
+            eng.ui.label_colored("no areas: pick the", 3);
+            eng.ui.label_colored("area marker (]) and", 3);
+            eng.ui.label_colored("click two corners", 3);
         }
-        ui.end_panel();
+        eng.ui.end_panel();
 
         if dig_t > 0.0f {
-            ui.begin_panel("Digging", 480.0f, 540.0f, 140.0f, 44.0f);
-            ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), item_name(world.get(dig_x, dig_y, dig_z)));
-            ui.end_panel();
+            eng.ui.begin_panel("Digging", 480.0f, 540.0f, 140.0f, 44.0f);
+            eng.ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), item_name(world.get(dig_x, dig_y, dig_z)));
+            eng.ui.end_panel();
         }
         if show_help {
-            ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 325.0f);
-            ui.label_colored("WASD walk, Space jump", 3);
-            ui.label_colored("right-drag turn, wheel zoom", 3);
-            ui.label_colored("hold F: dig / pick up a machine", 3);
-            ui.label_colored("click: place the hotbar item", 3);
-            ui.label_colored("R: turn what you place, P: pause", 3);
-            ui.label_colored("E on a sequencer: edit it", 3);
-            ui.label_colored("] + two clicks: make an area", 3);
-            ui.label_colored("C: sand, snow, wood, leaves", 3);
-            ui.label_colored("U: remove the area you stand in", 3);
-            ui.label_colored("dig ore, craft machines, finish missions", 3);
-            ui.end_panel();
+            eng.ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 325.0f);
+            eng.ui.label_colored("WASD walk, Space jump", 3);
+            eng.ui.label_colored("right-drag turn, wheel zoom", 3);
+            eng.ui.label_colored("hold F: dig / pick up a machine", 3);
+            eng.ui.label_colored("click: place the hotbar item", 3);
+            eng.ui.label_colored("R: turn what you place, P: pause", 3);
+            eng.ui.label_colored("E on a sequencer: edit it", 3);
+            eng.ui.label_colored("] + two clicks: make an area", 3);
+            eng.ui.label_colored("C: sand, snow, wood, leaves", 3);
+            eng.ui.label_colored("U: remove the area you stand in", 3);
+            eng.ui.label_colored("dig ore, craft machines, finish missions", 3);
+            eng.ui.end_panel();
         }
         // the mission
-        ui.begin_panel("Mission", 870.0f, 285.0f, 218.0f, 190.0f);
+        eng.ui.begin_panel("Mission", 870.0f, 285.0f, 218.0f, 190.0f);
         if machines.mission < mission_count() {
             let need = mission_need(machines.mission);
             var have = mission_have(machines.mission, &machines, &zones);
             if have > need { have = need; }
-            ui.label_colored("{machines.mission + 1} of {mission_count()}", 3);
-            ui.label_colored(mission_title(machines.mission), 3);
-            ui.progress((have as Float) / (need as Float), "{have} / {need}");
+            eng.ui.label_colored("{machines.mission + 1} of {mission_count()}", 3);
+            eng.ui.label_colored(mission_title(machines.mission), 3);
+            eng.ui.progress((have as Float) / (need as Float), "{have} / {need}");
             if have >= need {
                 let prize = mission_reward(&mut inventory, machines.mission);
                 status = "mission done! {prize}";
@@ -1278,13 +1275,13 @@ fn main() {
                 dirty = true;
             }
         } else {
-            ui.label_colored("every mission done", 2);
+            eng.ui.label_colored("every mission done", 2);
         }
-        ui.end_panel();
+        eng.ui.end_panel();
 
         // the hotbar
-        ui.begin_panel("Pockets", 12.0f, 590.0f, 1076.0f, 118.0f);
-        ui.row(15);
+        eng.ui.begin_panel("Pockets", 12.0f, 590.0f, 1076.0f, 118.0f);
+        eng.ui.row(15);
         var hs = 1;
         while hs <= 15 {
             var label = "{item_name(hs)}";
@@ -1293,12 +1290,12 @@ fn main() {
             if hs == 6 { label = "chime"; }
             if hs == 15 { label = "C: {voxel_block_name(decor)} {inventory.get(decor + 8)}"; }
             if hs <= 13 { label = "{label} {inventory.get(hs)}"; }
-            if ui.tab(label, slot == hs) { slot = hs; }
+            if eng.ui.tab(label, slot == hs) { slot = hs; }
             hs = hs + 1;
         }
-        ui.end_panel();
+        eng.ui.end_panel();
 
-        let over_ui = ui.wants_mouse();
+        let over_ui = eng.ui.wants_mouse();
         if !over_ui && wheel != 0.0f {
             cam_dist = cam_dist * (1.0f - 0.1f * wheel);
             if cam_dist < 3.0f { cam_dist = 3.0f; }
@@ -1333,14 +1330,14 @@ fn main() {
             chip_t = chip_t - dt;
             if chip_t <= 0.0f && sound_on {
                 chip_t = 0.16f;
-                let cv = scape.play_at_point(&mut mixer, chip_id, mixer.position(), cx, cy, cz, 0.5f);
+                let cv = eng.scape.play_at_point(&mut eng.mixer, chip_id, eng.mixer.position(), cx, cy, cz, 0.5f);
             }
             if dig_t >= dig_time(target) {
                 world.set(aim_x, aim_y, aim_z, 0);
                 var pocket = target;
                 if target >= 7 { pocket = target + 8; }
                 if target > 0 && pocket < inventory.length() { inventory.set(pocket, inventory.get(pocket) + 1); }
-                if sound_on { let bv = scape.play_at_point(&mut mixer, break_id, mixer.position(), cx, cy, cz, 0.8f); }
+                if sound_on { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, eng.mixer.position(), cx, cy, cz, 0.8f); }
                 if target >= 4 { status = "mined {item_name(target)}"; }
                 dirty = true;
                 dig_t = 0.0f;
@@ -1410,7 +1407,7 @@ fn main() {
                         zones.push(((x0 + x1 + 1) as Float) * 0.5f); zones.push(((y0 + y1 + 9) as Float) * 0.5f - 2.0f); zones.push(((z0 + z1 + 1) as Float) * 0.5f);
                         zones.push(((x1 - x0 + 1) as Float) * 0.5f); zones.push(((y1 - y0 + 9) as Float) * 0.5f + 2.0f); zones.push(((z1 - z0 + 1) as Float) * 0.5f);
                         zones.push(8.0f);
-                        sync_zones(&mut scape, &mut mixer, &zones);
+                        sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
                         status = "made area {zones.length() / 7}";
                         dirty = true;
                     }
@@ -1426,7 +1423,7 @@ fn main() {
                     var rm = 0;
                     while rm < 7 { zones.remove(zr * 7); rm = rm + 1; }
                     removed = true;
-                    sync_zones(&mut scape, &mut mixer, &zones);
+                    sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
                     status = "removed an area";
                     dirty = true;
                 }
@@ -1447,7 +1444,7 @@ fn main() {
         ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
         atlas.bind();
         let pieces_seen = world.draw_visible(&eng.view_projection);
-        draw_machines(&eng, &machines, phase, mixer.position(), 44100.0f);
+        draw_machines(&eng, &machines, phase, eng.mixer.position(), 44100.0f);
         // the player
         draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
         draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
@@ -1456,7 +1453,7 @@ fn main() {
         while zd < zones.length() / 7 {
             let zx = zones.get(zd * 7); let zy = zones.get(zd * 7 + 1); let zz = zones.get(zd * 7 + 2);
             let zhx = zones.get(zd * 7 + 3); let zhy = zones.get(zd * 7 + 4); let zhz = zones.get(zd * 7 + 5);
-            let g = scape.zone_gain(zd);
+            let g = eng.scape.zone_gain(zd);
             draw_frame(&eng, zx - zhx, zy - zhy, zz - zhz, zx + zhx, zy + zhy, zz + zhz, 0.05f, &Vec3 { x: 0.35f + 0.4f * g, y: 0.62f + 0.3f * g, z: 0.5f + 0.2f * g });
             zd = zd + 1;
         }
@@ -1467,12 +1464,10 @@ fn main() {
         }
 
         eng.end_3d();
-        ui.end();
         if log && eng.frame == 200 { print("player at {player.x} {player.y} {player.z} wet {player.wet} grounded {player.grounded}"); }
         eng.end_frame();
     }
     if dirty { foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player); }
-    mixer.close();
     eng.stop();
 }
 

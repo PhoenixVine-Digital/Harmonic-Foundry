@@ -13,7 +13,7 @@ Run: `./gradlew run` (needs `HotChocolate` built next to it).
 - Under water (camera in the water) everything is muffled; swimming with the camera above gets half of it.
 - Water: a sea under the islands (fall in and you swim: Space rises); its floor has sandbars and ore. Water is drawn stippled so you see through it.
 - Runs on the engine shell (`use engine;`): a distance haze and darker corners come from its post effects.
-- Test hooks: `HF_SEED`, `HF_DEMO`, `HF_MUTE`, `HF_LOG`, `HF_DROP` (start under the islands), and the engine's `ENGINE_SNAPSHOT` (`ENGINE_SNAPSHOT_FRAME`), `ENGINE_AUTOCLOSE`, `ENGINE_VSYNC=0`, `ENGINE_STATS=1`, `ENGINE_POST=off`.
+- Test hooks: `HF_SEED`, `HF_DEMO`, `HF_MUTE`, `HF_LOG`, `HF_DROP` (start under the islands), and the engine's `ENGINE_SNAPSHOT` (`ENGINE_SNAPSHOT_FRAME`), `ENGINE_AUTOCLOSE`, `ENGINE_VSYNC=0`, `ENGINE_STATS=1`, `ENGINE_POST=off`, `ENGINE_MUTE=1`.
 
 Next: missions asking for specific music, synth and MIDI instruments.
 
