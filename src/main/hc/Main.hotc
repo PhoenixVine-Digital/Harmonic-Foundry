@@ -7,6 +7,7 @@
 // Built on the engine shell (`engine`: the window, input, camera, drawing, post effects and test hooks), `voxel` (the world), `audio` (the mixer and the
 // soundscape) and `ui` (paper and ink panels).
 use engine;
+use model;
 use graphics;
 use math;
 use audio;
@@ -23,6 +24,7 @@ extern class EnvH = "java.lang.System" {
 }
 
 extern class MathH = "java.lang.Math" {
+    static fn atan2(y: Double, x: Double) -> Double;
     static fn floor(x: Double) -> Double;
     static fn sqrt(x: Double) -> Double;
 }
@@ -877,6 +879,15 @@ fn main() {
     var bpm = 120.0f;
     let spawn_x = isle.get(0);
     let spawn_z = isle.get(2);
+    // the player is a rigged character (`python tools/make_puppet.py`): it idles, walks, and waves on V (a layer over the legs)
+    let puppet = model_load("assets/models/puppet.glb");
+    let anim_idle = puppet.animation("idle");
+    let anim_walk = puppet.animation("walk");
+    let anim_wave = puppet.animation("wave");
+    var mover = Animator::new();
+    var wave = Layer::new(puppet.mask_below("arm right"));
+    var wave_left = 0.0f;
+    var facing = 0.0f;
     var player = Player { x: spawn_x, y: 40.0f, z: spawn_z, vx: 0.0f, vy: 0.0f, vz: 0.0f, grounded: false, wet: false };
 
     // the sound
@@ -1013,6 +1024,8 @@ fn main() {
     let chip_id = eng.mixer.load("assets/chip.wav");
     let break_id = eng.mixer.load("assets/break.wav");
     // test hooks
+    // HF_WALK=1: walk forward by itself, and wave at frame 60 (a test hook)
+    let hf_autowalk = EnvH::getenv("HF_WALK") != null;
     if EnvH::getenv("HF_MUTE") != null || EnvH::getenv("ENGINE_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
     while eng.begin_frame() {
@@ -1076,6 +1089,7 @@ fn main() {
         if eng.key_down(83) || eng.key_down(264) { walk_f = walk_f - 1.0f; }
         if eng.key_down(68) || eng.key_down(262) { walk_r = walk_r + 1.0f; }
         if eng.key_down(65) || eng.key_down(263) { walk_r = walk_r - 1.0f; }
+        if hf_autowalk { walk_f = 1.0f; }
         if walk_f != 0.0f && walk_r != 0.0f { walk_f = walk_f * 0.7071f; walk_r = walk_r * 0.7071f; }
         let yaw_c = Math::cos(cam_yaw as Double) as Float;
         let yaw_s = Math::sin(cam_yaw as Double) as Float;
@@ -1088,6 +1102,29 @@ fn main() {
         if eng.key_down(32) && player.grounded { player.vy = 8.6f; }
         if eng.key_down(32) && player.wet && !player.grounded { player.vy = 4.0f; }
         player.step(&world, dt);
+        // the character turns to face where it goes, walks when it moves on the ground, and waves on V
+        let ground_speed = player.vx * player.vx + player.vz * player.vz;
+        var anim = anim_idle;
+        if ground_speed > 0.04f {
+            facing = MathH::atan2(player.vx as Double, player.vz as Double) as Float;
+            if player.grounded || player.wet { anim = anim_walk; }
+        }
+        mover.play(anim, 0.2f);
+        mover.speed = 1.0f;
+        if player.wet { mover.speed = 0.6f; }
+        mover.update(dt);
+        if eng.key_pressed(86) || (hf_autowalk && eng.frame == 60) {
+            wave.start(anim_wave, 0.15f);
+            wave_left = puppet.animation_length(anim_wave);
+        }
+        if wave_left > 0.0f {
+            wave_left = wave_left - dt;
+            if wave_left <= 0.0f { wave.stop(0.25f); }
+        }
+        wave.update(dt);
+        var hero_layers = Vec<Layer> { data: [], len: 0 };
+        hero_layers.push(wave);
+        let hero_pose = puppet.pose_layers(&mover, &hero_layers);
         // (fell off the island: back to the start)
         if player.y < -10.0f {
             player.x = spawn_x;
@@ -1249,7 +1286,7 @@ fn main() {
             eng.ui.end_panel();
         }
         if show_help {
-            eng.ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 325.0f);
+            eng.ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 350.0f);
             eng.ui.label_colored("WASD walk, Space jump", 3);
             eng.ui.label_colored("right-drag turn, wheel zoom", 3);
             eng.ui.label_colored("hold F: dig / pick up a machine", 3);
@@ -1259,6 +1296,7 @@ fn main() {
             eng.ui.label_colored("] + two clicks: make an area", 3);
             eng.ui.label_colored("C: sand, snow, wood, leaves", 3);
             eng.ui.label_colored("U: remove the area you stand in", 3);
+            eng.ui.label_colored("V: wave", 3);
             eng.ui.label_colored("dig ore, craft machines, finish missions", 3);
             eng.ui.end_panel();
         }
@@ -1467,8 +1505,13 @@ fn main() {
                 let pieces_seen = world.draw_visible(&eng.view_projection);
                 draw_machines(&eng, &machines, phase, eng.mixer.position(), 44100.0f);
                 // the player
-                draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
-                draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
+                if puppet.ok {
+                    // (the model is as tall as the box that collides: 1.8, with its feet at the bottom of it)
+                    eng.draw_model_pose(&puppet, &hero_pose, player.x, player.y - 0.9f, player.z, 1.8f, facing, 1.0f, 1.0f, 1.0f);
+                } else {
+                    draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
+                    draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
+                }
             }
             if stage == 0 && drawing { eng.end_shadow(); }
             stage = stage + 1;
