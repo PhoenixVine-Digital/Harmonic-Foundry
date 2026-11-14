@@ -42,6 +42,19 @@ fn floor_i(v: Float) -> Int {
     return MathH::floor(v as Double) as Int;
 }
 
+// The height of the ground under a foot at (x, z) for a character standing with its feet at height y: the top of the highest block at or below a little over
+// y, searching down a few blocks; well below y when there is none (a foot over a gap reaches down). The block world is blocks, so this is a staircase.
+fn foot_ground(world: &VoxelWorld, x: Float, z: Float, y: Float) -> Float {
+    var cy = floor_i(y + 0.7f);
+    var n = 0;
+    while n < 5 {
+        if world.is_solid(floor_i(x), cy, floor_i(z)) { return (cy + 1) as Float; }
+        cy = cy - 1;
+        n = n + 1;
+    }
+    return y - 1.5f;
+}
+
 // ---- the player ----
 //
 // A box (0.6 wide, 1.8 tall) that walks on the blocks: gravity, jumping, and a step up onto a block one higher when walking into it.
@@ -1154,7 +1167,37 @@ fn main() {
         hero_layers.push(wave);
         hero_layers.push(dig_arm);
         hero_layers.push(place_arm);
-        let hero_pose = puppet.pose_layers(&mover, &hero_layers);
+        var hero_pose = puppet.pose_layers(&mover, &hero_layers);
+        // feet on the blocks (inverse kinematics): on the ground each foot is brought to the top of the block under it, and the hips lower toward the lower
+        // foot, so on a step edge one foot reaches down and on a stair both land on their own steps
+        let hero_y = player.y - 0.9f;
+        var hero_drop = 0.0f;
+        if player.grounded && !player.wet && puppet.ok {
+            let wl = puppet.world_point(&hero_pose, 9, player.x, hero_y, player.z, 1.8f, facing);
+            let wr = puppet.world_point(&hero_pose, 10, player.x, hero_y, player.z, 1.8f, facing);
+            var sl = foot_ground(&world, wl.x, wl.z, hero_y) - hero_y;
+            var sr = foot_ground(&world, wr.x, wr.z, hero_y) - hero_y;
+            if sl < -0.9f { sl = -0.9f; } if sl > 0.5f { sl = 0.5f; }
+            if sr < -0.9f { sr = -0.9f; } if sr > 0.5f { sr = 0.5f; }
+            var low = 0.0f;
+            if sl < low { low = sl; }
+            if sr < low { low = sr; }
+            hero_drop = low * 0.5f;
+            let rest = 0.05f * puppet.scale_for(1.8f);
+            var foot = 0;
+            while foot < 2 {
+                // (nodes: hips 5 and 6, knees 7 and 8, ankles 9 and 10)
+                let w = puppet.world_point(&hero_pose, 9 + foot, player.x, hero_y + hero_drop, player.z, 1.8f, facing);
+                var g = foot_ground(&world, w.x, w.z, hero_y);
+                if g < hero_y - 0.9f { g = hero_y - 0.9f; }
+                if g > hero_y + 0.5f { g = hero_y + 0.5f; }
+                // the animation's lift of the ankle, less the small rise of a planted foot's swing: a planted foot sits flat, a lifting one keeps its lift
+                var held = w.y - (hero_y + hero_drop) - rest - 0.1f;
+                if held < 0.0f { held = 0.0f; }
+                puppet.ik_world(&mut hero_pose, 5 + foot, 7 + foot, 9 + foot, w.x, g + rest + held, w.z, 1.0f, player.x, hero_y + hero_drop, player.z, 1.8f, facing);
+                foot = foot + 1;
+            }
+        }
         // (fell off the island: back to the start)
         if player.y < -10.0f {
             player.x = spawn_x;
@@ -1542,7 +1585,7 @@ fn main() {
                 // the player
                 if puppet.ok {
                     // (the model is as tall as the box that collides: 1.8, with its feet at the bottom of it)
-                    eng.draw_model_pose(&puppet, &hero_pose, player.x, player.y - 0.9f, player.z, 1.8f, facing, 1.0f, 1.0f, 1.0f);
+                    eng.draw_model_pose(&puppet, &hero_pose, player.x, hero_y + hero_drop, player.z, 1.8f, facing, 1.0f, 1.0f, 1.0f);
                 } else {
                     draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
                     draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
