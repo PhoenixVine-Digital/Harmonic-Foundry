@@ -1222,7 +1222,7 @@ fn main() {
         eng.mixer.set_muffle(under);
 
         // what the mouse points at: a machine or a block within reach
-        let ray = cam.ray(win_w as Float, win_h as Float, mouse_x, mouse_y);
+        let ray = cam.ray(eng.width as Float, eng.height as Float, mouse_x, mouse_y);
         let bhit = world.raycast(ray.x, ray.y, ray.z, ray.dx, ray.dy, ray.dz, 40.0f);
         var aim_machine = -1;
         var max_t = 40.0f;
