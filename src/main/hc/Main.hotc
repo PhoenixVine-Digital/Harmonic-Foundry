@@ -318,7 +318,7 @@ impl Machines {
         self.last_at = at;
         self.last_kind = self.kind.get(i);
         if log { print("beat {self.beats}: note {note} on {self.kind.get(i)} voice {voice} at frame {at}"); }
-        if sound_on {
+        if sound_on && ids.get(sound_index(voice, note)) >= 0 {
             let voice_id = scape.play_at_point(mixer, ids.get(sound_index(voice, note)), at,
                 (self.x.get(i) as Float) + 0.5f, (self.y.get(i) as Float) + 0.5f, (self.z.get(i) as Float) + 0.5f, 0.9f);
         }
@@ -898,7 +898,9 @@ fn main() {
     if seed_text != null { seed = JIntegerH::parseInt(seed_text); }
     var world = voxel_world_new(seed, 5);
     // the world is made and meshed on background threads, so the game never waits for it (not in a snapshot run, which has to come out the same every time)
-    if eng.snapshot_path == null {
+    // (HF_ASYNC=1 makes even a snapshot run use the background workers and the loading screen, to take a picture of it)
+    let force_async = EnvH::getenv("HF_ASYNC") != null;
+    if eng.snapshot_path == null || force_async {
         var workers = JRuntimeH::getRuntime().availableProcessors() - 2;
         if workers < 2 { workers = 2; }
         if workers > 8 { workers = 8; }
@@ -912,20 +914,24 @@ fn main() {
     let spawn_x = isle.get(0);
     let spawn_z = isle.get(2);
     // the player is a rigged character (`python tools/make_puppet.py`): it idles, walks, and waves on V (a layer over the legs)
-    let puppet = model_load("assets/models/puppet.glb");
-    let anim_idle = puppet.animation("idle");
-    let anim_walk = puppet.animation("walk");
-    let anim_wave = puppet.animation("wave");
-    let anim_jump = puppet.animation("jump");
-    let anim_dig = puppet.animation("dig");
-    let anim_place = puppet.animation("place");
+    // (it is read in the background: until it arrives, and if it never does, the player is two boxes)
+    let puppet_handle = eng.assets.load_model("assets/models/puppet.glb");
+    var puppet = model_empty();
+    var hero_ready = false;
+    var anim_idle = 0 - 1;
+    var anim_walk = 0 - 1;
+    var anim_wave = 0 - 1;
+    var anim_jump = 0 - 1;
+    var anim_dig = 0 - 1;
+    var anim_place = 0 - 1;
     var mover = Animator::new();
     // no more than three strides a second, however fast it goes (over that the feet slide a little instead of the legs blurring)
     mover.max_cadence = 3.0f;
     // three layers on the right arm, over whatever the body is doing: waving (V), digging (while F breaks a block) and placing (once a block or machine goes down)
-    var wave = Layer::new(puppet.mask_below("arm right"));
-    var dig_arm = Layer::new(puppet.mask_below("arm right"));
-    var place_arm = Layer::new(puppet.mask_below("arm right"));
+    // (their masks are made when the puppet arrives)
+    var wave = Layer::new(Vec<Float> { data: [], len: 0 });
+    var dig_arm = Layer::new(Vec<Float> { data: [], len: 0 });
+    var place_arm = Layer::new(Vec<Float> { data: [], len: 0 });
     var wave_left = 0.0f;
     var place_left = 0.0f;
     var place_flag = false;
@@ -935,14 +941,18 @@ fn main() {
     // the sound
     // the listener is the player, not the camera: the game places it itself
     eng.auto_listener = false;
+    // the sounds are read in the background: `sound_handles` are what was asked for, `ids` the mixer's numbers for them (-1 until a sound has arrived: it is not
+    // played until then)
     var ids = Vec<Int> { data: [], len: 0 };
+    var sound_handles = Vec<Int> { data: [], len: 0 };
     var voice = 0;
     while voice < 2 {
         var n = 0;
         while n < 8 {
             var name = "pluck";
             if voice == 1 { name = "bell"; }
-            ids.push(eng.mixer.load("assets/{name}_{n}.wav"));
+            sound_handles.push(eng.assets.load_sound("assets/{name}_{n}.wav"));
+            ids.push(0 - 1);
             n = n + 1;
         }
         voice = voice + 1;
@@ -951,14 +961,19 @@ fn main() {
     while sw < 3 {
         var sn = 0;
         while sn < 8 {
-            ids.push(eng.mixer.load("assets/synth_{sw}_{sn}.wav"));
+            sound_handles.push(eng.assets.load_sound("assets/synth_{sw}_{sn}.wav"));
+            ids.push(0 - 1);
             sn = sn + 1;
         }
         sw = sw + 1;
     }
     let songs = songs_load("assets/songs.json");
-    let ambient = eng.mixer.load("assets/ambient.wav");
-    let ambient_voice = eng.mixer.play_loop(0, ambient, 0.4f, 0.0f);
+    let ambient_handle = eng.assets.load_sound("assets/ambient.wav");
+    var ambient_started = false;
+    let chip_handle = eng.assets.load_sound("assets/chip.wav");
+    let break_handle = eng.assets.load_sound("assets/break.wav");
+    var chip_id = 0 - 1;
+    var break_id = 0 - 1;
 
     // load a save, or start fresh on the first island
     var status = "";
@@ -970,9 +985,33 @@ fn main() {
         status = "loaded {save_path(seed)}";
     }
     sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
-    // make the world around the player now, then drop the player onto the island
+    // the world round the player is made by the background workers while a loading screen shows (a snapshot run, which has to come out the same every time, makes
+    // everything at once instead), then the player is dropped onto the island
     let start = EnvH::currentTimeMillis();
-    world.preload(player.x, player.z);
+    if eng.snapshot_path != null && !force_async {
+        world.preload(player.x, player.z);
+        eng.assets.wait_all(&mut eng.mixer);
+    } else {
+        var progress = 0.0f;
+        var loading = true;
+        while loading && eng.begin_frame() {
+            world.update(player.x, player.z, 16, 16);
+            progress = world.loading_progress(player.x, player.z);
+            if progress >= 1.0f { loading = false; }
+            // paper, and a panel with how far it has got
+            eng.begin_2d();
+            eng.batch.rect(0.0f, 0.0f, eng.width as Float, eng.height as Float, 0.84f, 0.81f, 0.89f, 1.0f);
+            eng.end_2d();
+            let px_mid = (eng.width as Float) * 0.5f;
+            let py_mid = (eng.height as Float) * 0.5f;
+            eng.ui.begin_panel("Harmonic Foundry", px_mid - 190.0f, py_mid - 70.0f, 380.0f, 140.0f);
+            eng.ui.label("Making the world...");
+            eng.ui.progress(progress, "{(progress * 100.0f) as Int}%");
+            eng.ui.label_colored("{eng.assets.pending()} sounds and models on their way", 3);
+            eng.ui.end_panel();
+            eng.end_frame();
+        }
+    }
     let first = world.piece_count();
     print("world: seed {seed}: {first} columns and meshes in {EnvH::currentTimeMillis() - start} ms, {world.triangle_count()} triangles");
     if EnvH::getenv("HF_LOG") != null {
@@ -1067,8 +1106,6 @@ fn main() {
     var dig_z = 0;
     var dig_t = 0.0f;
     var chip_t = 0.0f;
-    let chip_id = eng.mixer.load("assets/chip.wav");
-    let break_id = eng.mixer.load("assets/break.wav");
     // test hooks
     // HF_WALK=1: walk forward by itself, and wave at frame 60 (a test hook)
     let hf_autowalk = EnvH::getenv("HF_WALK") != null;
@@ -1078,6 +1115,33 @@ fn main() {
     if EnvH::getenv("HF_MUTE") != null || EnvH::getenv("ENGINE_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
     while eng.begin_frame() {
+        // what the background loading has finished: the puppet (with its layers), the sounds, the ambient bed
+        if !hero_ready && eng.assets.is_ready(puppet_handle) {
+            puppet = eng.assets.model(puppet_handle);
+            anim_idle = puppet.animation("idle");
+            anim_walk = puppet.animation("walk");
+            anim_wave = puppet.animation("wave");
+            anim_jump = puppet.animation("jump");
+            anim_dig = puppet.animation("dig");
+            anim_place = puppet.animation("place");
+            wave = Layer::new(puppet.mask_below("arm right"));
+            dig_arm = Layer::new(puppet.mask_below("arm right"));
+            place_arm = Layer::new(puppet.mask_below("arm right"));
+            hero_ready = true;
+        }
+        if eng.assets.pending() > 0 || !ambient_started || chip_id < 0 || break_id < 0 {
+            var si = 0;
+            while si < ids.length() {
+                if ids.get(si) < 0 && eng.assets.is_ready(sound_handles.get(si)) { ids.set(si, eng.assets.sound(sound_handles.get(si))); }
+                si = si + 1;
+            }
+            if chip_id < 0 && eng.assets.is_ready(chip_handle) { chip_id = eng.assets.sound(chip_handle); }
+            if break_id < 0 && eng.assets.is_ready(break_handle) { break_id = eng.assets.sound(break_handle); }
+            if !ambient_started && eng.assets.is_ready(ambient_handle) {
+                let ambient_voice = eng.mixer.play_loop(0, eng.assets.sound(ambient_handle), 0.4f, 0.0f);
+                ambient_started = true;
+            }
+        }
         clock_pos = eng.mixer.position();
         if eng.snapshot_path != null { clock_pos = ((eng.frame as Long) + 1L) * 735L; }
         let dt = eng.dt;
@@ -1469,7 +1533,7 @@ fn main() {
             let cx = (aim_x as Float) + 0.5f; let cy = (aim_y as Float) + 0.5f; let cz = (aim_z as Float) + 0.5f;
             dig_t = dig_t + dt;
             chip_t = chip_t - dt;
-            if chip_t <= 0.0f && sound_on {
+            if chip_t <= 0.0f && sound_on && chip_id >= 0 {
                 chip_t = 0.16f;
                 let cv = eng.scape.play_at_point(&mut eng.mixer, chip_id, clock_pos, cx, cy, cz, 0.5f);
             }
@@ -1478,7 +1542,7 @@ fn main() {
                 var pocket = target;
                 if target >= 7 { pocket = target + 8; }
                 if target > 0 && pocket < inventory.length() { inventory.set(pocket, inventory.get(pocket) + 1); }
-                if sound_on { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, clock_pos, cx, cy, cz, 0.8f); }
+                if sound_on && break_id >= 0 { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, clock_pos, cx, cy, cz, 0.8f); }
                 if target >= 4 { status = "mined {item_name(target)}"; }
                 dirty = true;
                 dig_t = 0.0f;
