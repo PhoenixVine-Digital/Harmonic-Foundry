@@ -23,6 +23,11 @@ extern class EnvH = "java.lang.System" {
     static fn nanoTime() -> Long;
 }
 
+extern class JRuntimeH = "java.lang.Runtime" {
+    static fn getRuntime() -> JRuntimeH;
+    fn availableProcessors(&self) -> Int;
+}
+
 extern class MathH = "java.lang.Math" {
     static fn atan2(y: Double, x: Double) -> Double;
     static fn floor(x: Double) -> Double;
@@ -663,8 +668,15 @@ fn draw_machines(eng: &Engine, m: &Machines, phase: Float, position: Long, rate:
 //
 // One file: the changed blocks of the world (per column), what the player carries, the machines, the areas, the tempo and where the player stands.
 
+// The folder the save files go in: `saves` next to the game, or the one named by the environment variable HF_SAVES (the tests use a fresh one).
+fn foundry_saves_dir() -> String {
+    let dir = EnvH::getenv("HF_SAVES");
+    if dir != null { return dir; }
+    return "saves";
+}
+
 fn save_path(seed: Int) -> String {
-    return "saves/foundry_{seed}.json";
+    return "{foundry_saves_dir()}/foundry_{seed}.json";
 }
 
 fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zones: &Vec<Float>, bpm: Float, p: &Player) -> Bool {
@@ -736,7 +748,7 @@ fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zon
     json_set(&doc, "player", json_num(p.x as Double));
     json_set(&doc, "player_y", json_num(p.y as Double));
     json_set(&doc, "player_z", json_num(p.z as Double));
-    let made = fs_create_dirs("saves");
+    let made = fs_create_dirs(foundry_saves_dir());
     match fs_write_file(save_path(seed), json_to_string(&doc)) {
         Ok { value: written } => { return true; }
         Err { error: write_error } => {
@@ -885,6 +897,13 @@ fn main() {
     let seed_text = EnvH::getenv("HF_SEED");
     if seed_text != null { seed = JIntegerH::parseInt(seed_text); }
     var world = voxel_world_new(seed, 5);
+    // the world is made and meshed on background threads, so the game never waits for it (not in a snapshot run, which has to come out the same every time)
+    if eng.snapshot_path == null {
+        var workers = JRuntimeH::getRuntime().availableProcessors() - 2;
+        if workers < 2 { workers = 2; }
+        if workers > 8 { workers = 8; }
+        world.enable_threads(workers);
+    }
     let isle = terrain_island_params(seed, 0, 0);
     var inventory = starting_inventory();
     var machines = machines_new();
@@ -953,7 +972,8 @@ fn main() {
     sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
     // make the world around the player now, then drop the player onto the island
     let start = EnvH::currentTimeMillis();
-    let first = world.update(player.x, player.z, 100000, 100000);
+    world.preload(player.x, player.z);
+    let first = world.piece_count();
     print("world: seed {seed}: {first} columns and meshes in {EnvH::currentTimeMillis() - start} ms, {world.triangle_count()} triangles");
     if EnvH::getenv("HF_LOG") != null {
         var counts = [0; 12];
@@ -1004,7 +1024,7 @@ fn main() {
     if EnvH::getenv("HF_DROP") != null {
         player.x = player.x + (JIntegerH::parseInt(EnvH::getenv("HF_DROP")) as Float);
         player.y = 13.0f;
-        world.update(player.x, player.z, 100000, 100000);
+        world.preload(player.x, player.z);
     }
     var cam_yaw = 0.75f;
     var cam_pitch = 0.55f;
@@ -1212,7 +1232,8 @@ fn main() {
         }
         var cam = Camera3::orbit(player.x, player.y + 0.6f, player.z, cam_yaw, cam_pitch, cam_dist);
         cam.fov = 0.7854f;
-        world.update(player.x, player.z, 1, 2);
+        // (with workers: how many column and mesh jobs may run at once; without: how many are made this frame)
+        if eng.snapshot_path == null { world.update(player.x, player.z, 6, 6); } else { world.update(player.x, player.z, 1, 2); }
 
         // the listener is the player; its right ear points the way the camera's right does
         eng.scape.update(&mut eng.mixer, player.x, player.y, player.z, yaw_s, 0.0f - yaw_c);
@@ -1619,6 +1640,7 @@ fn main() {
         eng.end_frame();
     }
     if dirty { foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player); }
+    world.shutdown();
     eng.stop();
 }
 
