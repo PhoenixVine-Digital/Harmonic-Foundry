@@ -4,10 +4,11 @@
 // that carry them, plucks and bells that play them), and mark out areas: the music of the machines inside an area is only heard in and around it, while a
 // slow global bed plays everywhere. The factory ticks on the beat of the audio clock.
 //
-// Built on the stdlib `voxel` (the world), `audio` (the mixer and the soundscape), `ui` (paper and ink panels) and `graphics`.
+// Built on the engine shell (`engine`: the window, input, camera, drawing, post effects and test hooks), `voxel` (the world), `audio` (the mixer and the
+// soundscape) and `ui` (paper and ink panels).
+use engine;
 use graphics;
 use math;
-use input;
 use audio;
 use scene;
 use noise;
@@ -30,51 +31,6 @@ extern class JIntegerH = "java.lang.Integer" {
     static fn parseInt(s: String) -> Int;
 }
 
-// --- test hooks: `HF_SNAPSHOT=<file.png>` (at frame `HF_SNAPSHOT_FRAME`, 120 by default) writes the rendered window as a picture ---
-extern class JByteBufferH = "java.nio.ByteBuffer" {
-    fn get(&self, index: Int) -> Byte;
-}
-extern class BufferUtilsH = "org.lwjgl.BufferUtils" {
-    static fn createByteBuffer(size: Int) -> JByteBufferH;
-}
-extern class GL11ReadH = "org.lwjgl.opengl.GL11" {
-    static GL_RGBA: Int;
-    static GL_UNSIGNED_BYTE: Int;
-    static fn glReadPixels(x: Int, y: Int, width: Int, height: Int, format: Int, type: Int, pixels: JByteBufferH) -> Unit;
-}
-extern class JImageH = "java.awt.image.BufferedImage" {
-    fn new(width: Int, height: Int, type: Int) -> Self;
-    fn setRGB(&self, x: Int, y: Int, rgb: Int) -> Unit;
-}
-extern class JRenderedH = "java.awt.image.RenderedImage" {}
-extern class JFileH = "java.io.File" {
-    fn new(path: String) -> Self;
-}
-extern class ImageIOH = "javax.imageio.ImageIO" {
-    static fn write(image: JRenderedH, format: String, output: JFileH) -> Bool;
-}
-
-fn save_snapshot(path: String, width: Int, height: Int) {
-    let pixels = BufferUtilsH::createByteBuffer(width * height * 4);
-    GL11ReadH::glReadPixels(0, 0, width, height, GL11ReadH::GL_RGBA, GL11ReadH::GL_UNSIGNED_BYTE, pixels);
-    let image = JImageH::new(width, height, 1);
-    var y = 0;
-    while y < height {
-        var x = 0;
-        while x < width {
-            let at = ((height - 1 - y) * width + x) * 4;
-            let r = (pixels.get(at) as Int) & 255;
-            let g = (pixels.get(at + 1) as Int) & 255;
-            let b = (pixels.get(at + 2) as Int) & 255;
-            image.setRGB(x, y, (r << 16) | (g << 8) | b);
-            x = x + 1;
-        }
-        y = y + 1;
-    }
-    ImageIOH::write(image as JRenderedH, "png", JFileH::new(path));
-    print("snapshot written: {path}");
-}
-
 fn abs_f(a: Float) -> Float {
     if a < 0.0f { return 0.0f - a; }
     return a;
@@ -82,67 +38,6 @@ fn abs_f(a: Float) -> Float {
 
 fn floor_i(v: Float) -> Int {
     return MathH::floor(v as Double) as Int;
-}
-
-// ---- the camera ----
-
-struct Cam3 {
-    tx: Float,
-    ty: Float,
-    tz: Float,
-    yaw: Float,
-    pitch: Float,
-    dist: Float,
-}
-
-impl Cam3 {
-    fn eye(&self) -> Vec3 {
-        let cp = Math::cos(self.pitch as Double) as Float;
-        return Vec3 {
-            x: self.tx + self.dist * cp * (Math::cos(self.yaw as Double) as Float),
-            y: self.ty + self.dist * (Math::sin(self.pitch as Double) as Float),
-            z: self.tz + self.dist * cp * (Math::sin(self.yaw as Double) as Float),
-        };
-    }
-
-    fn forward(&self) -> Vec3 {
-        let e = self.eye();
-        return Vec3 { x: self.tx - e.x, y: self.ty - e.y, z: self.tz - e.z }.normalize();
-    }
-
-    fn right(&self) -> Vec3 {
-        return self.forward().cross(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }).normalize();
-    }
-
-    fn up_vec(&self) -> Vec3 {
-        return self.right().cross(&self.forward()).normalize();
-    }
-}
-
-// The ray from the camera through the window pixel (mx, my): origin and direction.
-struct Ray {
-    ox: Float,
-    oy: Float,
-    oz: Float,
-    dx: Float,
-    dy: Float,
-    dz: Float,
-}
-
-fn mouse_ray(cam: &Cam3, w: Float, h: Float, mx: Float, my: Float) -> Ray {
-    let eye = cam.eye();
-    let f = cam.forward();
-    let r = cam.right();
-    let u = cam.up_vec();
-    let tan_half = 0.41421356f;
-    let nx = (mx / w) * 2.0f - 1.0f;
-    let ny = 1.0f - (my / h) * 2.0f;
-    let d = Vec3 {
-        x: f.x + r.x * nx * tan_half * (w / h) + u.x * ny * tan_half,
-        y: f.y + r.y * nx * tan_half * (w / h) + u.y * ny * tan_half,
-        z: f.z + r.z * nx * tan_half * (w / h) + u.z * ny * tan_half,
-    }.normalize();
-    return Ray { ox: eye.x, oy: eye.y, oz: eye.z, dx: d.x, dy: d.y, dz: d.z };
 }
 
 // ---- the player ----
@@ -664,19 +559,12 @@ fn note_tint(n: Int) -> Vec3 {
     return Vec3 { x: 0.85f, y: 0.50f, z: 0.78f };
 }
 
-fn draw_box(lit: &Shader, cube: &Mesh, vp: &Mat4, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float, tint: &Vec3) {
-    var model = Mat4::translation(cx, cy, cz);
-    model.m00 = hx * 2.0f;
-    model.m11 = hy * 2.0f;
-    model.m22 = hz * 2.0f;
-    lit.set_mat4("uMVP", &vp.multiply(&model));
-    lit.set_mat4("uModel", &model);
-    lit.set_vec3("uTint", tint);
-    cube.draw();
+fn draw_box(eng: &Engine, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float, tint: &Vec3) {
+    eng.draw_box(cx, cy, cz, hx, hy, hz, tint.x, tint.y, tint.z);
 }
 
 // A frame of twelve thin bars round the box from (x0, y0, z0) to (x1, y1, z1).
-fn draw_frame(lit: &Shader, cube: &Mesh, vp: &Mat4, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, t: Float, tint: &Vec3) {
+fn draw_frame(eng: &Engine, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, t: Float, tint: &Vec3) {
     let mx = (x0 + x1) * 0.5f; let my = (y0 + y1) * 0.5f; let mz = (z0 + z1) * 0.5f;
     let hx = (x1 - x0) * 0.5f; let hy = (y1 - y0) * 0.5f; let hz = (z1 - z0) * 0.5f;
     var ci = 0;
@@ -685,15 +573,15 @@ fn draw_frame(lit: &Shader, cube: &Mesh, vp: &Mat4, x0: Float, y0: Float, z0: Fl
         var za = z0; if ci / 2 == 1 { za = z1; }
         var ya = y0; if ci % 2 == 1 { ya = y1; }
         var yb = y0; if ci / 2 == 1 { yb = y1; }
-        draw_box(lit, cube, vp, xa, my, za, t, hy, t, tint);
-        draw_box(lit, cube, vp, mx, ya, za, hx, t, t, tint);
-        draw_box(lit, cube, vp, xa, yb, mz, t, t, hz, tint);
+        draw_box(eng, xa, my, za, t, hy, t, tint);
+        draw_box(eng, mx, ya, za, hx, t, t, tint);
+        draw_box(eng, xa, yb, mz, t, t, hz, tint);
         ci = ci + 1;
     }
 }
 
 // Draws the machines (and the notes sliding on the belts) in their cells. `phase` is how far into the current beat it is, `position` the audio clock.
-fn draw_machines(lit: &Shader, cube: &Mesh, vp: &Mat4, m: &Machines, phase: Float, position: Long, rate: Float) {
+fn draw_machines(eng: &Engine, m: &Machines, phase: Float, position: Long, rate: Float) {
     var i = 0;
     while i < m.length() {
         let k = m.kind.get(i);
@@ -705,20 +593,20 @@ fn draw_machines(lit: &Shader, cube: &Mesh, vp: &Mat4, m: &Machines, phase: Floa
         let dx = dir_dx(m.dir.get(i)) as Float;
         let dz = dir_dz(m.dir.get(i)) as Float;
         if k == 1 {
-            draw_box(lit, cube, vp, x, y + 0.35f, z, 0.4f, 0.35f, 0.4f, &Vec3 { x: 0.49f + flash * 0.4f, y: 0.34f + flash * 0.3f, z: 0.75f + flash * 0.2f });
-            draw_box(lit, cube, vp, x, y + 0.78f + flash * 0.1f, z, 0.2f, 0.08f, 0.2f, &note_tint(m.note.get(i)));
-            draw_box(lit, cube, vp, x + dx * 0.34f, y + 0.4f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+            draw_box(eng, x, y + 0.35f, z, 0.4f, 0.35f, 0.4f, &Vec3 { x: 0.49f + flash * 0.4f, y: 0.34f + flash * 0.3f, z: 0.75f + flash * 0.2f });
+            draw_box(eng, x, y + 0.78f + flash * 0.1f, z, 0.2f, 0.08f, 0.2f, &note_tint(m.note.get(i)));
+            draw_box(eng, x + dx * 0.34f, y + 0.4f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
         } else if k == 2 {
-            draw_box(lit, cube, vp, x, y + 0.04f, z, 0.44f, 0.04f, 0.44f, &Vec3 { x: 0.30f, y: 0.24f, z: 0.38f });
-            draw_box(lit, cube, vp, x + dx * 0.28f, y + 0.1f, z + dz * 0.28f, 0.11f, 0.03f, 0.11f, &Vec3 { x: 0.83f, y: 0.77f, z: 0.95f });
+            draw_box(eng, x, y + 0.04f, z, 0.44f, 0.04f, 0.44f, &Vec3 { x: 0.30f, y: 0.24f, z: 0.38f });
+            draw_box(eng, x + dx * 0.28f, y + 0.1f, z + dz * 0.28f, 0.11f, 0.03f, 0.11f, &Vec3 { x: 0.83f, y: 0.77f, z: 0.95f });
         } else if k == 3 {
-            draw_box(lit, cube, vp, x, y + 0.5f + flash * 0.1f, z, 0.38f, 0.5f + flash * 0.1f, 0.38f, &Vec3 { x: 0.55f + flash * 0.4f, y: 0.74f + flash * 0.2f, z: 0.59f });
+            draw_box(eng, x, y + 0.5f + flash * 0.1f, z, 0.38f, 0.5f + flash * 0.1f, 0.38f, &Vec3 { x: 0.55f + flash * 0.4f, y: 0.74f + flash * 0.2f, z: 0.59f });
         } else if k == 4 {
-            draw_box(lit, cube, vp, x, y + 0.45f + flash * 0.12f, z, 0.34f, 0.45f + flash * 0.12f, 0.34f, &Vec3 { x: 0.96f, y: 0.75f + flash * 0.2f, z: 0.23f + flash * 0.4f });
-            draw_box(lit, cube, vp, x, y + 1.0f + flash * 0.25f, z, 0.12f, 0.1f, 0.12f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+            draw_box(eng, x, y + 0.45f + flash * 0.12f, z, 0.34f, 0.45f + flash * 0.12f, 0.34f, &Vec3 { x: 0.96f, y: 0.75f + flash * 0.2f, z: 0.23f + flash * 0.4f });
+            draw_box(eng, x, y + 1.0f + flash * 0.25f, z, 0.12f, 0.1f, 0.12f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
         }
         if k == 6 {
-            draw_box(lit, cube, vp, x, y + 0.25f, z, 0.44f, 0.25f, 0.44f, &Vec3 { x: 0.22f + flash * 0.5f, y: 0.42f + flash * 0.3f, z: 0.44f });
+            draw_box(eng, x, y + 0.25f, z, 0.44f, 0.25f, 0.44f, &Vec3 { x: 0.22f + flash * 0.5f, y: 0.42f + flash * 0.3f, z: 0.44f });
             var sk = 0;
             while sk < 8 {
                 let pv = m.pat.get(i * 8 + sk);
@@ -726,20 +614,20 @@ fn draw_machines(lit: &Shader, cube: &Mesh, vp: &Mat4, m: &Machines, phase: Floa
                 if sk == (m.step.get(i) + 7) % 8 { lift = 0.08f; }
                 var tint = Vec3 { x: 0.4f, y: 0.4f, z: 0.46f };
                 if pv >= 0 { tint = note_tint(pv); }
-                draw_box(lit, cube, vp, x - 0.35f + (sk as Float) * 0.1f, y + 0.56f + lift, z, 0.045f, 0.05f + lift, 0.3f, &tint);
+                draw_box(eng, x - 0.35f + (sk as Float) * 0.1f, y + 0.56f + lift, z, 0.045f, 0.05f + lift, 0.3f, &tint);
                 sk = sk + 1;
             }
-            draw_box(lit, cube, vp, x + dx * 0.34f, y + 0.3f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+            draw_box(eng, x + dx * 0.34f, y + 0.3f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
         }
         if k == 7 {
-            draw_box(lit, cube, vp, x, y + 0.45f, z, 0.4f, 0.45f, 0.4f, &Vec3 { x: 0.82f + flash * 0.15f, y: 0.45f + flash * 0.3f, z: 0.55f });
-            draw_box(lit, cube, vp, x, y + 1.0f + flash * 0.2f, z, 0.28f, 0.08f, 0.28f, &note_tint(m.period.get(i) * 2));
+            draw_box(eng, x, y + 0.45f, z, 0.4f, 0.45f, 0.4f, &Vec3 { x: 0.82f + flash * 0.15f, y: 0.45f + flash * 0.3f, z: 0.55f });
+            draw_box(eng, x, y + 1.0f + flash * 0.2f, z, 0.28f, 0.08f, 0.28f, &note_tint(m.period.get(i) * 2));
         }
         if k == 5 {
-            draw_box(lit, cube, vp, x, y + 0.3f, z, 0.42f, 0.3f, 0.42f, &Vec3 { x: 0.30f + flash * 0.5f, y: 0.24f + flash * 0.3f, z: 0.42f + flash * 0.3f });
+            draw_box(eng, x, y + 0.3f, z, 0.42f, 0.3f, 0.42f, &Vec3 { x: 0.30f + flash * 0.5f, y: 0.24f + flash * 0.3f, z: 0.42f + flash * 0.3f });
             let wv = m.period.get(i);
-            draw_box(lit, cube, vp, x, y + 0.66f + flash * 0.12f, z, 0.34f - 0.06f * (wv as Float), 0.06f, 0.34f, &note_tint(m.note.get(i)));
-            draw_box(lit, cube, vp, x, y + 0.78f, z, 0.06f, 0.06f + flash * 0.3f, 0.06f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+            draw_box(eng, x, y + 0.66f + flash * 0.12f, z, 0.34f - 0.06f * (wv as Float), 0.06f, 0.34f, &note_tint(m.note.get(i)));
+            draw_box(eng, x, y + 0.78f, z, 0.06f, 0.06f + flash * 0.3f, 0.06f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
         }
         if m.item.get(i) >= 0 {
             var px = x;
@@ -750,7 +638,7 @@ fn draw_machines(lit: &Shader, cube: &Mesh, vp: &Mat4, m: &Machines, phase: Floa
                 px = sx + (x - sx) * phase;
                 pz = sz + (z - sz) * phase;
             }
-            draw_box(lit, cube, vp, px, y + 0.3f, pz, 0.16f, 0.16f, 0.16f, &note_tint(m.item.get(i)));
+            draw_box(eng, px, y + 0.3f, pz, 0.16f, 0.16f, 0.16f, &note_tint(m.item.get(i)));
         }
         i = i + 1;
     }
@@ -960,20 +848,18 @@ fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, zones: &Vec<Float>) {
 }
 
 fn main() {
-    if !GLFW::glfwInit() {
-        print("could not start GLFW");
-        return;
-    }
-    let win_w = 1100;
-    let win_h = 720;
-    let window = Window::new(win_w, win_h, "Harmonic Foundry");
-    var input = Input::new();
-    input.enable_scroll(&window);
+    var eng = Engine::start("Harmonic Foundry", 1100, 720);
+    let win_w = eng.width;
+    let win_h = eng.height;
+    // the light on the machines and the player, and the look of the distance: a haze into the sky colour and darker corners
+    eng.light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
+    eng.ambient = Vec3 { x: 0.50f, y: 0.47f, z: 0.58f };
+    eng.fx.fog_density = 0.011f;
+    eng.fx.fog_start = 26.0f;
+    eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f;
+    eng.fx.vignette = 0.35f;
     var ui = Ui::new(14, win_w, win_h);
-    let lit = lit_shader();
     let ao = lit_ao_shader();
-    let cube = Mesh::unit_cube_lit();
-    let white = Texture::white();
     let atlas = Texture::load("assets/blocks.png");
     atlas.set_nearest();
 
@@ -1084,7 +970,9 @@ fn main() {
         player.y = 13.0f;
         world.update(player.x, player.z, 100000, 100000);
     }
-    var cam = Cam3 { tx: player.x, ty: player.y, tz: player.z, yaw: 0.75f, pitch: 0.55f, dist: 9.0f };
+    var cam_yaw = 0.75f;
+    var cam_pitch = 0.55f;
+    var cam_dist = 9.0f;
     var slot = 3;
     var place_dir = 0;
     var note = 0;
@@ -1111,11 +999,9 @@ fn main() {
     var area_z = 0;
     var dirty = false;
     var last_save_ms = EnvH::currentTimeMillis();
-    var last_ns = EnvH::nanoTime();
     var mouse_was_down = false;
     var prev_mx = -1.0f;
     var prev_my = -1.0f;
-    var frame_no = 0;
     var action_cooldown = 0;
     var dig_x = 0;
     var dig_y = 0;
@@ -1127,27 +1013,12 @@ fn main() {
     // test hooks
     if EnvH::getenv("HF_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
-    let snapshot_path = EnvH::getenv("HF_SNAPSHOT");
-    var snapshot_frame = 120;
-    let snapshot_frame_text = EnvH::getenv("HF_SNAPSHOT_FRAME");
-    if snapshot_frame_text != null { snapshot_frame = JIntegerH::parseInt(snapshot_frame_text); }
-    var autoclose_ms = 0L;
-    let autoclose_text = EnvH::getenv("HF_AUTOCLOSE");
-    if autoclose_text != null { autoclose_ms = (JIntegerH::parseInt(autoclose_text) as Long) * 1000L; }
-    let started_ms = EnvH::currentTimeMillis();
-
-    while !window.should_close() {
-        let now_ns = EnvH::nanoTime();
-        var dt = ((now_ns - last_ns) as Float) / 1000000000.0f;
-        last_ns = now_ns;
-        if dt > 0.05f { dt = 0.05f; }
-
-        window.clear(0.84f, 0.81f, 0.89f);
-        input.update_mouse(&window);
-        let mouse_x = input.mouse_x;
-        let mouse_y = input.mouse_y;
-        let mouse_down = input.mouse_button_down(&window, INPUT_MOUSE_LEFT);
-        let right_down = input.mouse_button_down(&window, INPUT_MOUSE_RIGHT);
+    while eng.begin_frame() {
+        let dt = eng.dt;
+        let mouse_x = eng.mouse_x;
+        let mouse_y = eng.mouse_y;
+        let mouse_down = eng.mouse_down(0);
+        let right_down = eng.mouse_down(1);
         let pressed = mouse_down && !mouse_was_down;
         mouse_was_down = mouse_down;
         var mdx = 0.0f;
@@ -1158,7 +1029,7 @@ fn main() {
         }
         prev_mx = mouse_x;
         prev_my = mouse_y;
-        let wheel = input.scroll;
+        let wheel = eng.scroll;
 
         // the beat clock: the factory ticks once per beat, on exact frames of the audio clock
         mixer.update();
@@ -1181,40 +1052,40 @@ fn main() {
         // keys: the hotbar, rotating, cycling settings
         var k = 0;
         while k < 10 {
-            if input.just_pressed(&window, 49 + k) { slot = k + 1; }
+            if eng.key_pressed(49 + k) { slot = k + 1; }
             k = k + 1;
         }
-        if input.just_pressed(&window, 45) { slot = 11; }
-        if input.just_pressed(&window, 61) { slot = 12; }
-        if input.just_pressed(&window, 91) { slot = 13; }
-        if input.just_pressed(&window, 93) { slot = 14; }
-        if input.just_pressed(&window, 67) {
+        if eng.key_pressed(45) { slot = 11; }
+        if eng.key_pressed(61) { slot = 12; }
+        if eng.key_pressed(91) { slot = 13; }
+        if eng.key_pressed(93) { slot = 14; }
+        if eng.key_pressed(67) {
             if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
             slot = 15;
         }
-        if input.just_pressed(&window, 82) { place_dir = (place_dir + 1) % 4; }
-        if input.just_pressed(&window, 80) { playing = !playing; }
-        if input.just_pressed(&window, 258) { show_craft = !show_craft; }
-        if input.just_pressed(&window, 72) { show_help = !show_help; }
+        if eng.key_pressed(82) { place_dir = (place_dir + 1) % 4; }
+        if eng.key_pressed(80) { playing = !playing; }
+        if eng.key_pressed(258) { show_craft = !show_craft; }
+        if eng.key_pressed(72) { show_help = !show_help; }
 
         // walking: relative to the camera
         var walk_f = 0.0f;
         var walk_r = 0.0f;
-        if window.is_key_down(87) || window.is_key_down(265) { walk_f = walk_f + 1.0f; }
-        if window.is_key_down(83) || window.is_key_down(264) { walk_f = walk_f - 1.0f; }
-        if window.is_key_down(68) || window.is_key_down(262) { walk_r = walk_r + 1.0f; }
-        if window.is_key_down(65) || window.is_key_down(263) { walk_r = walk_r - 1.0f; }
+        if eng.key_down(87) || eng.key_down(265) { walk_f = walk_f + 1.0f; }
+        if eng.key_down(83) || eng.key_down(264) { walk_f = walk_f - 1.0f; }
+        if eng.key_down(68) || eng.key_down(262) { walk_r = walk_r + 1.0f; }
+        if eng.key_down(65) || eng.key_down(263) { walk_r = walk_r - 1.0f; }
         if walk_f != 0.0f && walk_r != 0.0f { walk_f = walk_f * 0.7071f; walk_r = walk_r * 0.7071f; }
-        let yaw_c = Math::cos(cam.yaw as Double) as Float;
-        let yaw_s = Math::sin(cam.yaw as Double) as Float;
+        let yaw_c = Math::cos(cam_yaw as Double) as Float;
+        let yaw_s = Math::sin(cam_yaw as Double) as Float;
         // forward on the ground is away from the camera: (-cos, -sin); right is (sin, -cos)
         player.wet = world.get(floor_i(player.x), floor_i(player.y + 0.3f), floor_i(player.z)) == 11;
         var walk_speed = 5.5f;
         if player.wet { walk_speed = 3.2f; }
         player.vx = (walk_f * (0.0f - yaw_c) + walk_r * yaw_s) * walk_speed;
         player.vz = (walk_f * (0.0f - yaw_s) + walk_r * (0.0f - yaw_c)) * walk_speed;
-        if window.is_key_down(32) && player.grounded { player.vy = 8.6f; }
-        if window.is_key_down(32) && player.wet && !player.grounded { player.vy = 4.0f; }
+        if eng.key_down(32) && player.grounded { player.vy = 8.6f; }
+        if eng.key_down(32) && player.wet && !player.grounded { player.vy = 4.0f; }
         player.step(&world, dt);
         // (fell off the island: back to the start)
         if player.y < -10.0f {
@@ -1223,9 +1094,8 @@ fn main() {
             player.y = (world.surface_y(spawn_x as Int, spawn_z as Int) as Float) + 1.0f;
             player.vy = 0.0f;
         }
-        cam.tx = player.x;
-        cam.ty = player.y + 0.6f;
-        cam.tz = player.z;
+        var cam = Camera3::orbit(player.x, player.y + 0.6f, player.z, cam_yaw, cam_pitch, cam_dist);
+        cam.fov = 0.7854f;
         world.update(player.x, player.z, 1, 2);
 
         // the listener is the player; its right ear points the way the camera's right does
@@ -1241,16 +1111,16 @@ fn main() {
         mixer.set_muffle(under);
 
         // what the mouse points at: a machine or a block within reach
-        let ray = mouse_ray(&cam, win_w as Float, win_h as Float, mouse_x, mouse_y);
-        let bhit = world.raycast(ray.ox, ray.oy, ray.oz, ray.dx, ray.dy, ray.dz, 40.0f);
+        let ray = cam.ray(win_w as Float, win_h as Float, mouse_x, mouse_y);
+        let bhit = world.raycast(ray.x, ray.y, ray.z, ray.dx, ray.dy, ray.dz, 40.0f);
         var aim_machine = -1;
         var max_t = 40.0f;
         if bhit.hit { max_t = bhit.t; }
         var tm = 0.0f;
         while tm < max_t && aim_machine < 0 {
-            let mx = floor_i(ray.ox + ray.dx * tm);
-            let my = floor_i(ray.oy + ray.dy * tm);
-            let mz = floor_i(ray.oz + ray.dz * tm);
+            let mx = floor_i(ray.x + ray.dx * tm);
+            let my = floor_i(ray.y + ray.dy * tm);
+            let mz = floor_i(ray.z + ray.dz * tm);
             aim_machine = machines.find(mx, my, mz);
             tm = tm + 0.15f;
         }
@@ -1270,7 +1140,7 @@ fn main() {
             aim_ok = true;
         }
         // E on a sequencer: edit it (its pattern goes into the editor)
-        if input.just_pressed(&window, 69) && aim_machine >= 0 && machines.kind.get(aim_machine) == 6 {
+        if eng.key_pressed(69) && aim_machine >= 0 && machines.kind.get(aim_machine) == 6 {
             selected_seq = aim_machine;
             var ek = 0;
             while ek < 8 { pat.set(ek, machines.pat.get(aim_machine * 8 + ek)); ek = ek + 1; }
@@ -1430,21 +1300,21 @@ fn main() {
 
         let over_ui = ui.wants_mouse();
         if !over_ui && wheel != 0.0f {
-            cam.dist = cam.dist * (1.0f - 0.1f * wheel);
-            if cam.dist < 3.0f { cam.dist = 3.0f; }
-            if cam.dist > 30.0f { cam.dist = 30.0f; }
+            cam_dist = cam_dist * (1.0f - 0.1f * wheel);
+            if cam_dist < 3.0f { cam_dist = 3.0f; }
+            if cam_dist > 30.0f { cam_dist = 30.0f; }
         }
         if right_down && !over_ui {
-            cam.yaw = cam.yaw + mdx * 0.01f;
-            cam.pitch = cam.pitch + mdy * 0.01f;
-            if cam.pitch > 1.5f { cam.pitch = 1.5f; }
-            if cam.pitch < -0.3f { cam.pitch = -0.3f; }
+            cam_yaw = cam_yaw + mdx * 0.01f;
+            cam_pitch = cam_pitch + mdy * 0.01f;
+            if cam_pitch > 1.5f { cam_pitch = 1.5f; }
+            if cam_pitch < -0.3f { cam_pitch = -0.3f; }
         }
 
         // using the hotbar item (left click) and digging (F or middle click... F): blocks are placed on the face aimed at, machines in the empty cell next to it
         if action_cooldown > 0 { action_cooldown = action_cooldown - 1; }
         let want_use = mouse_down && !over_ui;
-        let want_dig = window.is_key_down(70);
+        let want_dig = eng.key_down(70);
         // digging a block takes time (ore the longest) and shows its progress; a machine comes back at once
         if !(want_dig && aim_ok && aim_machine < 0) { dig_t = 0.0f; }
         if aim_ok && action_cooldown == 0 && want_dig && aim_machine >= 0 {
@@ -1548,7 +1418,7 @@ fn main() {
             }
         }
         // U removes the area the player stands in
-        if input.just_pressed(&window, 85) {
+        if eng.key_pressed(85) {
             var zr = zones.length() / 7 - 1;
             var removed = false;
             while zr >= 0 && !removed {
@@ -1569,57 +1439,41 @@ fn main() {
             last_save_ms = EnvH::currentTimeMillis();
         }
 
-        // drawing
-        let proj = Mat4::perspective(45.0f * 3.14159265f / 180.0f, (win_w as Float) / (win_h as Float), 0.1f, 400.0f);
-        let eye = cam.eye();
-        let view = Mat4::look_at(&eye, &Vec3 { x: cam.tx, y: cam.ty, z: cam.tz }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
-        let vp = proj.multiply(&view);
-        GL11::glEnable(2929);
-        // the blocks (with their shaded corners)
-        ao.use_program();
-        ao.set_mat4("uMVP", &vp);
-        ao.set_mat4("uModel", &Mat4::identity());
-        ao.set_vec3("uLightDir", &Vec3 { x: -0.4f, y: -1.0f, z: -0.3f });
+        // drawing: the world into the engine's picture (the blocks with their own shader and shaded corners), then the panels over it
+        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+        eng.use_shader(&ao);
         ao.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
-        ao.set_vec3("uViewPos", &eye);
-        ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
         ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
+        ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
         atlas.bind();
-        let pieces_seen = world.draw_visible(&vp);
-        // everything else is drawn with the plain lit shader
-        lit.use_program();
-        lit.set_vec3("uLightDir", &Vec3 { x: -0.4f, y: -1.0f, z: -0.3f });
-        lit.set_vec3("uLightColor", &Vec3 { x: 1.0f, y: 0.97f, z: 0.9f });
-        lit.set_vec3("uViewPos", &eye);
-        lit.set_vec3("uAmbient", &Vec3 { x: 0.50f, y: 0.47f, z: 0.58f });
-        white.bind();
-        draw_machines(&lit, &cube, &vp, &machines, phase, mixer.position(), 44100.0f);
+        let pieces_seen = world.draw_visible(&eng.view_projection);
+        draw_machines(&eng, &machines, phase, mixer.position(), 44100.0f);
         // the player
-        draw_box(&lit, &cube, &vp, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
-        draw_box(&lit, &cube, &vp, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
+        draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
+        draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
         // the areas: a frame round each, mint
         var zd = 0;
         while zd < zones.length() / 7 {
             let zx = zones.get(zd * 7); let zy = zones.get(zd * 7 + 1); let zz = zones.get(zd * 7 + 2);
             let zhx = zones.get(zd * 7 + 3); let zhy = zones.get(zd * 7 + 4); let zhz = zones.get(zd * 7 + 5);
             let g = scape.zone_gain(zd);
-            draw_frame(&lit, &cube, &vp, zx - zhx, zy - zhy, zz - zhz, zx + zhx, zy + zhy, zz + zhz, 0.05f, &Vec3 { x: 0.35f + 0.4f * g, y: 0.62f + 0.3f * g, z: 0.5f + 0.2f * g });
+            draw_frame(&eng, zx - zhx, zy - zhy, zz - zhz, zx + zhx, zy + zhy, zz + zhz, 0.05f, &Vec3 { x: 0.35f + 0.4f * g, y: 0.62f + 0.3f * g, z: 0.5f + 0.2f * g });
             zd = zd + 1;
         }
-        if area_corner_set { draw_frame(&lit, &cube, &vp, (area_x as Float), (area_y as Float), (area_z as Float), (area_x as Float) + 1.0f, (area_y as Float) + 1.0f, (area_z as Float) + 1.0f, 0.05f, &Vec3 { x: 1.0f, y: 0.8f, z: 0.3f }); }
+        if area_corner_set { draw_frame(&eng, (area_x as Float), (area_y as Float), (area_z as Float), (area_x as Float) + 1.0f, (area_y as Float) + 1.0f, (area_z as Float) + 1.0f, 0.05f, &Vec3 { x: 1.0f, y: 0.8f, z: 0.3f }); }
         // the cell aimed at
         if aim_ok && !over_ui {
-            draw_frame(&lit, &cube, &vp, (aim_x as Float) - 0.01f, (aim_y as Float) - 0.01f, (aim_z as Float) - 0.01f, (aim_x as Float) + 1.01f, (aim_y as Float) + 1.01f, (aim_z as Float) + 1.01f, 0.03f, &Vec3 { x: 1.0f, y: 0.55f, z: 1.5f });
+            draw_frame(&eng, (aim_x as Float) - 0.01f, (aim_y as Float) - 0.01f, (aim_z as Float) - 0.01f, (aim_x as Float) + 1.01f, (aim_y as Float) + 1.01f, (aim_z as Float) + 1.01f, 0.03f, &Vec3 { x: 1.0f, y: 0.55f, z: 1.5f });
         }
 
+        eng.end_3d();
         ui.end();
-        frame_no = frame_no + 1;
-        if snapshot_path != null && frame_no == snapshot_frame { print("player at {player.x} {player.y} {player.z} wet {player.wet} grounded {player.grounded}"); save_snapshot(snapshot_path, win_w, win_h); }
-        window.present();
-        if autoclose_ms > 0L && EnvH::currentTimeMillis() - started_ms > autoclose_ms { window.request_close(); }
+        if log && eng.frame == 200 { print("player at {player.x} {player.y} {player.z} wet {player.wet} grounded {player.grounded}"); }
+        eng.end_frame();
     }
     if dirty { foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player); }
     mixer.close();
+    eng.stop();
 }
 
 fn ui_round(v: Float) -> Int {
