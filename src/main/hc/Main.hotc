@@ -1585,7 +1585,7 @@ fn main() {
         ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
         ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
         atlas.bind();
-        world.draw();
+        let pieces_seen = world.draw_visible(&vp);
         // everything else is drawn with the plain lit shader
         lit.use_program();
         lit.set_vec3("uLightDir", &Vec3 { x: -0.4f, y: -1.0f, z: -0.3f });
