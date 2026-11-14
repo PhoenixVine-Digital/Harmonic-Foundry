@@ -870,12 +870,16 @@ fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, zones: &Vec<Float>) {
     var i = 0;
     while i < zones.length() / 7 {
         let a = scape.add_zone(mixer, zones.get(i * 7), zones.get(i * 7 + 1), zones.get(i * 7 + 2), zones.get(i * 7 + 3), zones.get(i * 7 + 4), zones.get(i * 7 + 5), zones.get(i * 7 + 6));
+        // an area rings a little: the music made inside it gets some reverb
+        scape.set_zone_effects(mixer, a, 0.4f, 0.0f);
         i = i + 1;
     }
 }
 
 fn main() {
     var eng = Engine::start("Harmonic Foundry", 1100, 720);
+    // a roomy, slightly dark reverb for the areas to send to (see `sync_zones`)
+    eng.mixer.set_reverb(0.75f, 0.5f, 0.9f);
     // what the player can do, on keyboard and on a controller (the cursor still aims, so placing and using stay on the mouse)
     let act_forward = eng.actions.add("forward");
     eng.actions.bind_key_axis(act_forward, 87, 83);
