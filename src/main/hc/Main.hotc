@@ -1096,6 +1096,30 @@ fn main() {
         player.y = 13.0f;
         world.preload(player.x, player.z);
     }
+    // HF_WATER=1: stand the player beside the nearest water to the spawn (a picture of the sea for the tests)
+    if EnvH::getenv("HF_WATER") != null {
+        var best_d = 1000000;
+        var bx = 0; var bz = 0;
+        var wx = 0 - 24;
+        while wx <= 24 {
+            var wz = 0 - 24;
+            while wz <= 24 {
+                let cx = floor_i(spawn_x) + wx;
+                let cz = floor_i(spawn_z) + wz;
+                if world.get(cx, voxel_sea_level(), cz) == 11 && world.get(cx, voxel_sea_level() + 1, cz) == 0 && wx * wx + wz * wz < best_d {
+                    best_d = wx * wx + wz * wz;
+                    bx = cx; bz = cz;
+                }
+                wz = wz + 2;
+            }
+            wx = wx + 2;
+        }
+        print("water near spawn: {bx} {bz} distance squared {best_d}");
+        player.x = (bx as Float) + 0.5f;
+        player.z = (bz as Float) + 0.5f;
+        player.y = (voxel_sea_level() as Float) + 4.0f;
+        world.preload(player.x, player.z);
+    }
     var cam_yaw = 0.75f;
     var cam_pitch = 0.55f;
     var cam_dist = 9.0f;
@@ -1722,6 +1746,17 @@ fn main() {
             if stage == 0 && drawing { eng.end_shadow(); }
             stage = stage + 1;
         }
+        // the water: see-through, after everything solid, the farthest first
+        eng.begin_blend(false);
+        eng.use_shader(&ao);
+        ao.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
+        ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
+        ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
+        atlas.bind();
+        eng.alpha = 0.62f;
+        eng.set_alpha(&ao, 1.0f);
+        let water_seen = world.draw_water(&eng.view_projection, eng.eye.x, eng.eye.z);
+        eng.end_blend();
         // the areas: a frame round each, mint
         var zd = 0;
         while zd < zones.length() / 7 {
