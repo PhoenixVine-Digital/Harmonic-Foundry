@@ -858,6 +858,9 @@ fn main() {
     eng.fx.fog_start = 26.0f;
     eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f;
     eng.fx.vignette = 0.35f;
+    // shadows from the sun over 36 blocks round the player
+    eng.enable_shadows(2048, 36.0f);
+    eng.shadow_strength = 0.5f;
     let ao = lit_ao_shader();
     let atlas = Texture::load("assets/blocks.png");
     atlas.set_nearest();
@@ -1436,18 +1439,40 @@ fn main() {
             last_save_ms = EnvH::currentTimeMillis();
         }
 
-        // drawing: the world into the engine's picture (the blocks with their own shader and shaded corners), then the panels over it
-        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
-        eng.use_shader(&ao);
-        ao.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
-        ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
-        ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
-        atlas.bind();
-        let pieces_seen = world.draw_visible(&eng.view_projection);
-        draw_machines(&eng, &machines, phase, eng.mixer.position(), 44100.0f);
-        // the player
-        draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
-        draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
+        // an instrument that has just played lights up what is round it for a moment, in the colour of its note
+        var lm = 0;
+        while lm < machines.length() {
+            let glow = 1.0f - ((eng.mixer.position() - machines.pulse.get(lm)) as Float) / (44100.0f * 0.35f);
+            if glow > 0.0f && glow <= 1.0f && machines.kind.get(lm) >= 3 {
+                let tint = note_tint(machines.note.get(lm));
+                eng.add_light((machines.x.get(lm) as Float) + 0.5f, (machines.y.get(lm) as Float) + 1.2f, (machines.z.get(lm) as Float) + 0.5f, 5.0f,
+                    tint.x * glow * 1.6f, tint.y * glow * 1.6f, tint.z * glow * 1.6f);
+            }
+            lm = lm + 1;
+        }
+        // drawing: the world twice, first from the sun's side for the shadows, then from the camera into the engine's picture (the blocks with their own
+        // shader and shaded corners); the panels go over it
+        var stage = 0;
+        while stage < 2 {
+            var drawing = true;
+            if stage == 0 { drawing = eng.begin_shadow(player.x, player.y, player.z); } else { eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f); }
+            if drawing {
+                eng.use_shader(&ao);
+                if !eng.in_shadow {
+                    ao.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
+                    ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
+                    ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
+                }
+                atlas.bind();
+                let pieces_seen = world.draw_visible(&eng.view_projection);
+                draw_machines(&eng, &machines, phase, eng.mixer.position(), 44100.0f);
+                // the player
+                draw_box(&eng, player.x, player.y, player.z, 0.3f, 0.9f, 0.3f, &Vec3 { x: 0.49f, y: 0.34f, z: 0.75f });
+                draw_box(&eng, player.x, player.y + 0.55f, player.z, 0.22f, 0.22f, 0.22f, &Vec3 { x: 0.95f, y: 0.88f, z: 0.80f });
+            }
+            if stage == 0 && drawing { eng.end_shadow(); }
+            stage = stage + 1;
+        }
         // the areas: a frame round each, mint
         var zd = 0;
         while zd < zones.length() / 7 {
