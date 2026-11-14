@@ -888,6 +888,8 @@ fn main() {
     let anim_dig = puppet.animation("dig");
     let anim_place = puppet.animation("place");
     var mover = Animator::new();
+    // no more than three strides a second, however fast it goes (over that the feet slide a little instead of the legs blurring)
+    mover.max_cadence = 3.0f;
     // three layers on the right arm, over whatever the body is doing: waving (V), digging (while F breaks a block) and placing (once a block or machine goes down)
     var wave = Layer::new(puppet.mask_below("arm right"));
     var dig_arm = Layer::new(puppet.mask_below("arm right"));
