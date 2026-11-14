@@ -884,9 +884,17 @@ fn main() {
     let anim_idle = puppet.animation("idle");
     let anim_walk = puppet.animation("walk");
     let anim_wave = puppet.animation("wave");
+    let anim_jump = puppet.animation("jump");
+    let anim_dig = puppet.animation("dig");
+    let anim_place = puppet.animation("place");
     var mover = Animator::new();
+    // three layers on the right arm, over whatever the body is doing: waving (V), digging (while F breaks a block) and placing (once a block or machine goes down)
     var wave = Layer::new(puppet.mask_below("arm right"));
+    var dig_arm = Layer::new(puppet.mask_below("arm right"));
+    var place_arm = Layer::new(puppet.mask_below("arm right"));
     var wave_left = 0.0f;
+    var place_left = 0.0f;
+    var place_flag = false;
     var facing = 0.0f;
     var player = Player { x: spawn_x, y: 40.0f, z: spawn_z, vx: 0.0f, vy: 0.0f, vz: 0.0f, grounded: false, wet: false };
 
@@ -1026,6 +1034,9 @@ fn main() {
     // test hooks
     // HF_WALK=1: walk forward by itself, and wave at frame 60 (a test hook)
     let hf_autowalk = EnvH::getenv("HF_WALK") != null;
+    // HF_POSE=jump|dig|place: do that on its own at frame 30 / 30 on / 40 (test hooks, for pictures)
+    var hf_pose = "";
+    if EnvH::getenv("HF_POSE") != null { hf_pose = EnvH::getenv("HF_POSE"); }
     if EnvH::getenv("HF_MUTE") != null || EnvH::getenv("ENGINE_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
     while eng.begin_frame() {
@@ -1099,7 +1110,7 @@ fn main() {
         if player.wet { walk_speed = 3.2f; }
         player.vx = (walk_f * (0.0f - yaw_c) + walk_r * yaw_s) * walk_speed;
         player.vz = (walk_f * (0.0f - yaw_s) + walk_r * (0.0f - yaw_c)) * walk_speed;
-        if eng.key_down(32) && player.grounded { player.vy = 8.6f; }
+        if (eng.key_down(32) || (hf_pose == "jump" && eng.frame == 40)) && player.grounded { player.vy = 8.6f; }
         if eng.key_down(32) && player.wet && !player.grounded { player.vy = 4.0f; }
         player.step(&world, dt);
         // the character turns to face where it goes, walks when it moves on the ground, and waves on V
@@ -1109,6 +1120,8 @@ fn main() {
             facing = MathH::atan2(player.vx as Double, player.vz as Double) as Float;
             if player.grounded || player.wet { anim = anim_walk; }
         }
+        // in the air (not in water) the jumping pose
+        if !player.grounded && !player.wet { anim = anim_jump; }
         mover.play(anim, 0.2f);
         mover.speed = 1.0f;
         if player.wet { mover.speed = 0.6f; }
@@ -1122,8 +1135,23 @@ fn main() {
             if wave_left <= 0.0f { wave.stop(0.25f); }
         }
         wave.update(dt);
+        // digging: the pick stroke, for as long as a block is being broken (last frame's state); placing: one reach each time something is put down
+        if dig_t > 0.0f || hf_pose == "dig" && eng.frame > 30 { dig_arm.start(anim_dig, 0.12f); } else { dig_arm.stop(0.2f); }
+        dig_arm.update(dt);
+        if place_flag || (hf_pose == "place" && eng.frame == 40) {
+            place_arm.start(anim_place, 0.08f);
+            place_left = puppet.animation_length(anim_place);
+            place_flag = false;
+        }
+        if place_left > 0.0f {
+            place_left = place_left - dt;
+            if place_left <= 0.0f { place_arm.stop(0.15f); }
+        }
+        place_arm.update(dt);
         var hero_layers = Vec<Layer> { data: [], len: 0 };
         hero_layers.push(wave);
+        hero_layers.push(dig_arm);
+        hero_layers.push(place_arm);
         let hero_pose = puppet.pose_layers(&mover, &hero_layers);
         // (fell off the island: back to the start)
         if player.y < -10.0f {
@@ -1297,6 +1325,7 @@ fn main() {
             eng.ui.label_colored("C: sand, snow, wood, leaves", 3);
             eng.ui.label_colored("U: remove the area you stand in", 3);
             eng.ui.label_colored("V: wave", 3);
+            eng.ui.label_colored("(the character digs, places and jumps)", 3);
             eng.ui.label_colored("dig ore, craft machines, finish missions", 3);
             eng.ui.end_panel();
         }
@@ -1401,6 +1430,7 @@ fn main() {
             } else if slot <= 6 {
                 if inventory.get(slot) > 0 && cell_free(&world, tx, ty, tz) && machines.find(tx, ty, tz) < 0 && !on_player {
                     world.set(tx, ty, tz, slot);
+                    place_flag = true;
                     inventory.set(slot, inventory.get(slot) - 1);
                     dirty = true;
                     action_cooldown = 8;
@@ -1408,6 +1438,7 @@ fn main() {
             } else if slot == 15 {
                 if inventory.get(decor + 8) > 0 && cell_free(&world, tx, ty, tz) && machines.find(tx, ty, tz) < 0 && !on_player {
                     world.set(tx, ty, tz, decor);
+                    place_flag = true;
                     inventory.set(decor + 8, inventory.get(decor + 8) - 1);
                     dirty = true;
                     action_cooldown = 8;
@@ -1420,6 +1451,7 @@ fn main() {
                     if slot == 13 { per = midi_voice; nt = song_sel; }
                     if slot == 12 { nt = pat.get(0); }
                     machines.add(slot - 6, tx, ty, tz, place_dir, nt, per);
+                    place_flag = true;
                     if slot == 12 {
                         let ni = machines.length() - 1;
                         var ck = 0;
@@ -1432,6 +1464,7 @@ fn main() {
                 // the area marker: two corners make an area (the second click also sets its height: 8 blocks over the higher corner)
                 if !area_corner_set {
                     area_corner_set = true;
+                    place_flag = true;
                     area_x = tx;
                     area_y = ty;
                     area_z = tz;
