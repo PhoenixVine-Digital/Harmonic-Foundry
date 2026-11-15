@@ -918,6 +918,10 @@ fn main() {
     eng.fx.vignette = 0.35f;
     // shadows from the sun over 36 blocks round the player
     eng.enable_shadows(2048, 36.0f);
+    // the instrument that has just played lights its surroundings, and casts shadows from where it stands (see the stages below)
+    eng.enable_point_shadows(512, 6.5f);
+    // HF_NOPOINTSHADOW=1: the glow without its shadows (to compare)
+    if EnvH::getenv("HF_NOPOINTSHADOW") != null { eng.ps_strength = 0.0f; }
     eng.shadow_strength = 0.5f;
     let ao = lit_ao_shader();
     let atlas = Texture::load("assets/blocks.png");
@@ -1094,6 +1098,15 @@ fn main() {
     if EnvH::getenv("HF_DROP") != null {
         player.x = player.x + (JIntegerH::parseInt(EnvH::getenv("HF_DROP")) as Float);
         player.y = 13.0f;
+        world.preload(player.x, player.z);
+    }
+    // HF_AT=dx,dz: stand the player that far (in blocks) from the spawn (to put the camera where a test or a picture wants it)
+    let at_text = EnvH::getenv("HF_AT");
+    if at_text != null {
+        let comma = at_text.indexOf(",");
+        player.x = spawn_x + (JIntegerH::parseInt(at_text.substring(0, comma)) as Float);
+        player.z = spawn_z + (JIntegerH::parseInt(at_text.substring(comma + 1, at_text.length())) as Float);
+        player.y = (world.surface_y(player.x as Int, player.z as Int) as Float) + 2.0f;
         world.preload(player.x, player.z);
     }
     // HF_WATER=1: stand the player beside the nearest water to the spawn (a picture of the sea for the tests)
@@ -1709,10 +1722,14 @@ fn main() {
 
         // an instrument that has just played lights up what is round it for a moment, in the colour of its note
         var lm = 0;
+        // the brightest of them casts shadows
+        var shadow_light = 0 - 1;
+        var best_glow = 0.0f;
         while lm < machines.length() {
             let glow = 1.0f - ((clock_pos - machines.pulse.get(lm)) as Float) / (44100.0f * 0.35f);
             if glow > 0.0f && glow <= 1.0f && machines.kind.get(lm) >= 3 {
                 let tint = note_tint(machines.note.get(lm));
+                if glow > best_glow && eng.light_count < 8 { best_glow = glow; shadow_light = eng.light_count; }
                 eng.add_light((machines.x.get(lm) as Float) + 0.5f, (machines.y.get(lm) as Float) + 1.2f, (machines.z.get(lm) as Float) + 0.5f, 5.0f,
                     tint.x * glow * 1.6f, tint.y * glow * 1.6f, tint.z * glow * 1.6f);
             }
@@ -1720,10 +1737,19 @@ fn main() {
         }
         // drawing: the world twice, first from the sun's side for the shadows, then from the camera into the engine's picture (the blocks with their own
         // shader and shaded corners); the panels go over it
+        if log && shadow_light >= 0 { print("frame {eng.frame}: instrument light {shadow_light} glow {best_glow}"); }
+        // (stages: 0 the sun's shadow, 1 to 6 the six faces of the glowing instrument's shadow when there is one, 7 the picture)
         var stage = 0;
-        while stage < 2 {
+        while stage < 8 {
             var drawing = true;
-            if stage == 0 { drawing = eng.begin_shadow(player.x, player.y, player.z); } else { eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f); }
+            if stage == 0 {
+                drawing = eng.begin_shadow(player.x, player.y, player.z);
+            } else if stage <= 6 {
+                drawing = false;
+                if shadow_light >= 0 { drawing = eng.begin_point_shadow(stage - 1, shadow_light); }
+            } else {
+                eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+            }
             if drawing {
                 eng.use_shader(&ao);
                 if !eng.in_shadow {
@@ -1744,6 +1770,7 @@ fn main() {
                 }
             }
             if stage == 0 && drawing { eng.end_shadow(); }
+            if stage >= 1 && stage <= 6 && drawing { eng.end_point_shadow(); }
             stage = stage + 1;
         }
         // the water: see-through, after everything solid, the farthest first
