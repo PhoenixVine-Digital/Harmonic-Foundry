@@ -1186,6 +1186,44 @@ fn main() {
     if EnvH::getenv("HF_MUTE") != null || EnvH::getenv("ENGINE_MUTE") != null { sound_on = false; }
     if EnvH::getenv("HF_LOG") != null { log = true; }
     while eng.begin_frame() {
+        // the console's own commands (see the engine's `help`): give an item, go somewhere, save, say where the player is
+        var typed_cmd = eng.console_command();
+        while typed_cmd.length() > 0 {
+            let cw = dev_words(typed_cmd);
+            if cw.get(0) == "give" && cw.length() >= 2 {
+                var item = 0;
+                var found = 0;
+                while item <= 13 {
+                    if item_name(item) == cw.get(1) { found = item; }
+                    item = item + 1;
+                }
+                var how_many = 10;
+                if cw.length() >= 3 { how_many = dev_number(cw.get(2), 10.0f) as Int; }
+                if found > 0 {
+                    inventory.set(found, inventory.get(found) + how_many);
+                    eng.console_print("gave {how_many} {cw.get(1)}");
+                    dirty = true;
+                } else {
+                    eng.console_print("no item called {cw.get(1)}: stone, dirt, grass, brass(ite), belt, source, pluck, bell, synth, seq, midi");
+                }
+            } else if cw.get(0) == "tp" && cw.length() >= 4 {
+                player.x = dev_number(cw.get(1), player.x);
+                player.y = dev_number(cw.get(2), player.y);
+                player.z = dev_number(cw.get(3), player.z);
+                player.vy = 0.0f;
+                world.preload(player.x, player.z);
+                eng.console_print("at {player.x} {player.y} {player.z}");
+            } else if cw.get(0) == "where" {
+                eng.console_print("player {player.x} {player.y} {player.z}, seed {seed}, {machines.length()} machines");
+            } else if cw.get(0) == "save" {
+                if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { eng.console_print("saved"); dirty = false; } else { eng.console_print("could not save"); }
+            } else {
+                eng.console_print("unknown: {typed_cmd} (give <item> [n], tp x y z, where, save, help)");
+            }
+            typed_cmd = eng.console_command();
+        }
+        eng.dev_line("player {dev_ms(player.x)} {dev_ms(player.y)} {dev_ms(player.z)}");
+        eng.dev_line("machines {machines.length()}  pieces {world.piece_count()}");
         // what the background loading has finished: the puppet (with its layers), the sounds, the ambient bed
         if !hero_ready && eng.assets.is_ready(puppet_handle) {
             puppet = eng.assets.model(puppet_handle);
