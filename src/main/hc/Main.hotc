@@ -317,6 +317,115 @@ fn render_instruments(bank: &mut SoundBank, mixer: &mut Mixer, ids: &mut Vec<Int
     }
 }
 
+// ---- the hotbar: which item is on which of the fifteen places ----
+//
+// A place number (0 to 14) holds an item number (1 to 15: grass, dirt, stone, brassite, resonite, chimeite, belt, source, pluck, bell, synth, seq, midi, area, the decor
+// block). The player rearranges them by dragging; every item is on exactly one place.
+
+fn hotbar_default() -> Vec<Int> {
+    var out = Vec<Int> { data: [], len: 0 };
+    var i = 1;
+    while i <= 15 {
+        out.push(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+// Where an item is on the hotbar (-1 if it is not).
+fn hotbar_place_of(hotbar: &Vec<Int>, item: Int) -> Int {
+    var i = 0;
+    while i < hotbar.length() {
+        if hotbar.get(i) == item { return i; }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+// Swaps what is on two places.
+fn hotbar_swap(hotbar: &mut Vec<Int>, a: Int, b: Int) {
+    if a < 0 || b < 0 || a >= hotbar.length() || b >= hotbar.length() || a == b { return; }
+    let item = hotbar.get(a);
+    hotbar.set(a, hotbar.get(b));
+    hotbar.set(b, item);
+}
+
+// Puts `item` on place `place`: it changes places with whatever is there.
+fn hotbar_put(hotbar: &mut Vec<Int>, item: Int, place: Int) {
+    hotbar_swap(hotbar, hotbar_place_of(hotbar, item), place);
+}
+
+// The hotbar as text for the settings file ("1,2,3,...") and back; a text that is not a whole hotbar gives the default.
+fn hotbar_text(hotbar: &Vec<Int>) -> String {
+    var out = "";
+    var i = 0;
+    while i < hotbar.length() {
+        if i > 0 { out = out + ","; }
+        out = out + "{hotbar.get(i)}";
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hotbar_from_text(text: String) -> Vec<Int> {
+    let parts = str_split(text, ",");
+    if parts.length() != 15 { return hotbar_default(); }
+    var out = Vec<Int> { data: [], len: 0 };
+    var seen = Vec<Bool> { data: [], len: 0 };
+    var i = 0;
+    while i <= 15 {
+        seen.push(false);
+        i = i + 1;
+    }
+    var j = 0;
+    while j < 15 {
+        let n = str_parse_int(parts.get(j));
+        if !n.is_some() { return hotbar_default(); }
+        let v = n.unwrap();
+        if v < 1 || v > 15 || seen.get(v) { return hotbar_default(); }
+        seen.set(v, true);
+        out.push(v);
+        j = j + 1;
+    }
+    return out;
+}
+
+// A check of the hotbar functions for the test runner (HF_SELFTEST=1): prints "hotbar selftest: ok" or what was wrong.
+fn hotbar_selftest() {
+    var bad = "";
+    var bar = hotbar_default();
+    if bar.length() != 15 || bar.get(0) != 1 || bar.get(14) != 15 { bad = bad + " default;"; }
+    hotbar_swap(&mut bar, 0, 2);
+    if bar.get(0) != 3 || bar.get(2) != 1 { bad = bad + " swap;"; }
+    hotbar_swap(&mut bar, 5, 5);
+    hotbar_swap(&mut bar, 0 - 1, 3);
+    hotbar_swap(&mut bar, 3, 99);
+    if bar.get(5) != 6 || bar.get(3) != 4 { bad = bad + " swap with itself or outside;"; }
+    hotbar_put(&mut bar, 10, 0);
+    if bar.get(0) != 10 || bar.get(9) != 3 { bad = bad + " put (the item that was there takes the other place);"; }
+    var every_once = true;
+    var item = 1;
+    while item <= 15 {
+        var found = 0;
+        var i = 0;
+        while i < 15 { if bar.get(i) == item { found = found + 1; } i = i + 1; }
+        if found != 1 { every_once = false; }
+        item = item + 1;
+    }
+    if !every_once { bad = bad + " an item is missing or twice;"; }
+    let text = hotbar_text(&bar);
+    let back = hotbar_from_text(text);
+    var same = back.length() == 15;
+    var j = 0;
+    while j < 15 && same { if back.get(j) != bar.get(j) { same = false; } j = j + 1; }
+    if !same { bad = bad + " text round trip;"; }
+    let defaults = hotbar_text(&hotbar_default());
+    if hotbar_text(&hotbar_from_text("")) != defaults || hotbar_text(&hotbar_from_text("1,2,3")) != defaults || hotbar_text(&hotbar_from_text("1,1,3,4,5,6,7,8,9,10,11,12,13,14,15")) != defaults
+        || hotbar_text(&hotbar_from_text("1,2,3,4,5,6,7,8,9,10,11,12,13,14,16")) != defaults || hotbar_text(&hotbar_from_text("a,2,3,4,5,6,7,8,9,10,11,12,13,14,15")) != defaults { bad = bad + " bad text;"; }
+    if hotbar_place_of(&bar, 10) != 0 || hotbar_place_of(&bar, 99) != 0 - 1 { bad = bad + " place_of;"; }
+    if bad.length() == 0 { print("hotbar selftest: ok"); } else { print("hotbar selftest: FAILED:{bad}"); }
+}
+
 // Which sound set a machine plays with: 0 pluck, 1 bell, 2 saw, 3 square, 4 triangle. (The synth picks its wave with `period`, the MIDI player its voice.)
 fn voice_of(kind: Int, period: Int) -> Int {
     if kind == 3 { return 0; }
@@ -948,6 +1057,10 @@ fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, zones: &Vec<Float>) {
 }
 
 fn main() {
+    if EnvH::getenv("HF_SELFTEST") != null {
+        hotbar_selftest();
+        return;
+    }
     var eng = Engine::start("Harmonic Foundry", 1100, 720);
     // a roomy, slightly dark reverb for the areas to send to (see `sync_zones`)
     eng.mixer.set_reverb(0.75f, 0.5f, 0.9f);
@@ -1261,6 +1374,8 @@ fn main() {
     var log = false;
     var global_volume = settings.get_float("global_volume", 0.6f);
     var show_controls = EnvH::getenv("HF_CONTROLS") != null;
+    var show_items = EnvH::getenv("HF_ITEMS") != null;
+    var hotbar = hotbar_from_text(settings.get_string("hotbar", ""));
     if settings.has("sound") { sound_on = settings.get_bool("sound", true); }
     var show_craft = true;
     var show_help = !loaded.ok;
@@ -1443,15 +1558,18 @@ fn main() {
         }
 
         // keys: the hotbar, rotating, cycling settings
+        // (the number keys, - = [ ] pick the places of the hotbar, wherever the player has put the items)
         var k = 0;
         while k < 10 {
-            if eng.key_pressed(49 + k) { slot = k + 1; }
+            if eng.key_pressed(49 + k) && k < 9 { slot = hotbar.get(k); }
             k = k + 1;
         }
-        if eng.key_pressed(45) { slot = 11; }
-        if eng.key_pressed(61) { slot = 12; }
-        if eng.key_pressed(91) { slot = 13; }
-        if eng.key_pressed(93) { slot = 14; }
+        if eng.key_pressed(48) { slot = hotbar.get(9); }
+        if eng.key_pressed(45) { slot = hotbar.get(10); }
+        if eng.key_pressed(61) { slot = hotbar.get(11); }
+        if eng.key_pressed(91) { slot = hotbar.get(12); }
+        if eng.key_pressed(93) { slot = hotbar.get(13); }
+        if eng.key_pressed(73) { show_items = !show_items; }
         if eng.key_pressed(67) {
             if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
             slot = 15;
@@ -1757,21 +1875,48 @@ fn main() {
         }
         eng.ui.end_panel();
 
-        // the hotbar
-        eng.ui.begin_panel("Pockets", 12.0f, 590.0f, 1076.0f, 118.0f);
-        eng.ui.row(15);
-        var hs = 1;
-        while hs <= 15 {
-            var label = "{item_name(hs)}";
-            if hs == 4 { label = "brass"; }
-            if hs == 5 { label = "reson"; }
-            if hs == 6 { label = "chime"; }
-            if hs == 15 { label = "C: {voxel_block_name(decor)} {inventory.get(decor + 8)}"; }
-            if hs <= 13 { label = "{label} {inventory.get(hs)}"; }
-            if eng.ui.tab(label, slot == hs) { slot = hs; }
-            hs = hs + 1;
+        // the hotbar: a place for each of fifteen items, with how many are in the pockets; drag one onto another to swap their places
+        var item_names = Vec<String> { data: [], len: 0 };
+        var item_ids = Vec<Int> { data: [], len: 0 };
+        var item_counts = Vec<Int> { data: [], len: 0 };
+        var inum = 0;
+        while inum <= 15 {
+            var iname = "{item_name(inum)}";
+            if inum == 4 { iname = "brass"; }
+            if inum == 5 { iname = "reson"; }
+            if inum == 6 { iname = "chime"; }
+            if inum == 15 { iname = "C:{voxel_block_name(decor)}"; }
+            item_names.push(iname);
+            inum = inum + 1;
         }
+        var hp = 0;
+        while hp < 15 {
+            let item_here = hotbar.get(hp);
+            item_ids.push(item_here);
+            if item_here == 15 { item_counts.push(inventory.get(decor + 8)); } else { item_counts.push(inventory.get(item_here)); }
+            hp = hp + 1;
+        }
+        eng.ui.begin_panel("Pockets  (1 to 0 and - = [ ] pick, I opens them all)", 12.0f, 590.0f, 1076.0f, 118.0f);
+        let hotbar_event = eng.ui.item_grid_ex("hotbar", 15, &item_ids, &item_counts, &item_names, hotbar_place_of(&hotbar, slot), true);
         eng.ui.end_panel();
+        if hotbar_event.clicked >= 0 { slot = hotbar.get(hotbar_event.clicked); }
+        if hotbar_event.to >= 0 && hotbar_event.from_grid == "hotbar" { hotbar_swap(&mut hotbar, hotbar_event.from, hotbar_event.to); }
+        if hotbar_event.to >= 0 && hotbar_event.from_grid == "items" { hotbar_put(&mut hotbar, hotbar_event.from + 1, hotbar_event.to); }
+        if show_items {
+            // every kind of thing, with how many there are: drag one down onto the hotbar to put it there
+            var all_ids = Vec<Int> { data: [], len: 0 };
+            var all_counts = Vec<Int> { data: [], len: 0 };
+            var ai = 1;
+            while ai <= 15 {
+                all_ids.push(ai);
+                if ai == 15 { all_counts.push(inventory.get(decor + 8)); } else { all_counts.push(inventory.get(ai)); }
+                ai = ai + 1;
+            }
+            eng.ui.begin_panel("Everything (I closes)", 700.0f, 330.0f, 388.0f, 250.0f);
+            let all_event = eng.ui.item_grid_ex("items", 5, &all_ids, &all_counts, &item_names, slot - 1, true);
+            eng.ui.label("drag one down to the pockets bar to put it there");
+            eng.ui.end_panel();
+        }
 
         let over_ui = eng.ui.wants_mouse();
         if !over_ui && wheel != 0.0f {
@@ -1784,8 +1929,8 @@ fn main() {
         cam_pitch = cam_pitch - eng.actions.value(act_look_y) * 1.6f * dt;
         if cam_pitch > 1.5f { cam_pitch = 1.5f; }
         if cam_pitch < -0.3f { cam_pitch = -0.3f; }
-        if eng.actions.pressed(act_slot_next) { slot = slot % 14 + 1; }
-        if eng.actions.pressed(act_slot_prev) { slot = (slot + 12) % 14 + 1; }
+        if eng.actions.pressed(act_slot_next) { slot = hotbar.get((hotbar_place_of(&hotbar, slot) + 1) % 15); }
+        if eng.actions.pressed(act_slot_prev) { slot = hotbar.get((hotbar_place_of(&hotbar, slot) + 14) % 15); }
         if right_down && !over_ui {
             cam_yaw = cam_yaw + mdx * 0.01f;
             cam_pitch = cam_pitch + mdy * 0.01f;
@@ -2014,6 +2159,7 @@ fn main() {
         eng.capture_settings(&mut settings);
         settings.set_bool("sound", sound_on);
         settings.set_float("global_volume", global_volume);
+        settings.set_string("hotbar", hotbar_text(&hotbar));
         if settings.dirty { settings.save(); }
     }
     world.shutdown();

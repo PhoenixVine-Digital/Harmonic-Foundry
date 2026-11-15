@@ -29,3 +29,7 @@ Next: missions asking for specific music, synth and MIDI instruments.
 ## The instruments' sounds
 
 The five instruments (pluck, bell, and the synth's saw, square and triangle) are made by the engine's synthesizer when the game starts: forty notes (eight notes of C major from middle C on each), rendered on worker threads while the world is made, so starting costs next to nothing. `instrument_patches()` in `src/main/hc/Main.hotc` describes them. Tune them while playing with the console (the backtick key): `patch <voice 0-4> <setting> <number>` with a setting of attack, decay, sustain, release, cutoff, resonance, detune, pluck, fm, gain or vibrato makes the notes again at once (`patch 1 decay 3` for a longer bell). `HF_WAV_NOTES=1` plays the recorded note files in `assets` (`tools/make_notes.py`, `tools/make_synth.py`) instead, as the game did before. The console's `record <file.wav> [seconds]` writes what you hear to a file.
+
+## The pockets bar and the item grid
+
+The bar at the bottom is a grid of fifteen places, one for each kind of thing (blocks, ores, machines, the decor block), each showing how many you have (red at none). Click a place or press 1 to 9, 0, - = [ ] to choose it; drag one place onto another to swap them. Press **I** for a panel with every kind of thing: drag one from there down to a place on the bar to put it there (it changes places with what was there). The arrangement is kept in the settings file (`hotbar`). `HF_ITEMS=1` starts with that panel open; `HF_SELFTEST=1` checks the rearranging functions and exits.
