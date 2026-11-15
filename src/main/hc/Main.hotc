@@ -824,15 +824,12 @@ fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zon
     json_set(&doc, "player", json_num(p.x as Double));
     json_set(&doc, "player_y", json_num(p.y as Double));
     json_set(&doc, "player_z", json_num(p.z as Double));
-    let made = fs_create_dirs(foundry_saves_dir());
-    match fs_write_file(save_path(seed), json_to_string(&doc)) {
-        Ok { value: written } => { return true; }
-        Err { error: write_error } => {
-            print("could not save: {write_error}");
-            return false;
-        }
-    }
+    // written safely (a temporary file moved into place), with the last three saves kept beside it as .bak1 to .bak3 (see the engine's `save`)
+    return save_write(save_path(seed), "harmonic-foundry", FOUNDRY_SAVE_VERSION, &doc, 3);
 }
+
+// The version of the layout of a Foundry save. Raise it when the layout changes and bring older saves up to date where `foundry_load` reads `sd.version`.
+static FOUNDRY_SAVE_VERSION: Int = 1;
 
 // Reads the save file (if there is one) into the world, the pockets, the machines and the areas. Returns the tempo it held (or `bpm`), and whether the player
 // position was in it in `p`'s fields (the caller checks `restored_player`).
@@ -843,10 +840,12 @@ struct Loaded {
 }
 
 fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut Machines, zones: &mut Vec<Float>, bpm: Float, p: &mut Player) -> Loaded {
-    match fs_read_file(save_path(seed)) {
-        Ok { value: text } => {
-            match json_parse(text) {
-                Ok { value: doc } => {
+    let sd = save_read(save_path(seed), "harmonic-foundry");
+    if sd.ok && sd.version > FOUNDRY_SAVE_VERSION {
+        print("save file: made by a newer version of the game (layout {sd.version}, this one reads {FOUNDRY_SAVE_VERSION}): not loaded");
+    } else if sd.ok {
+                    let doc = sd.data;
+                    if sd.from_backup { print("save file: the newest save was damaged; this is the one before it"); }
                     let carried = json_get_or_null(&doc, "inventory");
                     var c = 0;
                     while c < json_len(&carried) && c < inv.length() {
@@ -932,11 +931,7 @@ fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut M
                     }
                     return Loaded { ok: true, bpm: json_as_double(&json_get_or_null(&doc, "bpm"), bpm as Double) as Float, has_player: has_player };
                 }
-                Err { error: parse_error } => { print("save file: {parse_error}"); }
-            }
-        }
-        Err { error: read_error } => {}
-    }
+    if !sd.ok && fs_is_file(save_path(seed)) { print("save file: {sd.error}"); }
     return Loaded { ok: false, bpm: bpm, has_player: false };
 }
 
@@ -983,6 +978,10 @@ fn main() {
     eng.actions.bind_pad_button(act_slot_next, PAD_RB);
     let act_slot_prev = eng.actions.add("slot_prev");
     eng.actions.bind_pad_button(act_slot_prev, PAD_LB);
+    // the player's options (volume, full screen, the keys they chose) kept in the saves folder, applied now and written when they change and when the game ends
+    var settings = Settings::load("{foundry_saves_dir()}/settings.json", "harmonic-foundry");
+    eng.remember_default_bindings();
+    eng.apply_settings(&settings);
     let win_w = eng.width;
     let win_h = eng.height;
     // the light on the machines and the player, and the look of the distance: a haze into the sky colour and darker corners
@@ -1260,7 +1259,9 @@ fn main() {
     var playing = true;
     var sound_on = true;
     var log = false;
-    var global_volume = 0.6f;
+    var global_volume = settings.get_float("global_volume", 0.6f);
+    var show_controls = EnvH::getenv("HF_CONTROLS") != null;
+    if settings.has("sound") { sound_on = settings.get_bool("sound", true); }
     var show_craft = true;
     var show_help = !loaded.ok;
     // the factory's clock: the sound card's frame count, or, in a snapshot run, a made-up one that steps evenly with the frames (so a picture comes out the same
@@ -1685,9 +1686,18 @@ fn main() {
             if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { status = "saved"; dirty = false; }
         }
         sound_on = eng.ui.checkbox("Sound", sound_on);
+        show_controls = eng.ui.checkbox("Controls", show_controls);
         eng.ui.label_colored("beat {machines.beats}  late {eng.mixer.late}", 3);
         if status.length() > 0 { eng.ui.label_colored(status, 2); }
         eng.ui.end_panel();
+
+        // the keys, changeable: click one and press the new key (the choice is written to the settings file at once)
+        if show_controls {
+            if eng.controls_panel("Controls", 300.0f, 120.0f, 380.0f, 420.0f) {
+                eng.capture_settings(&mut settings);
+                settings.save();
+            }
+        }
 
         eng.ui.begin_panel("Music", 870.0f, 12.0f, 218.0f, 260.0f);
         global_volume = eng.ui.slider("Global bed", global_volume, 0.0f, 1.0f);
@@ -1999,6 +2009,13 @@ fn main() {
         eng.end_frame();
     }
     if dirty { foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player); }
+    // the options as they are now (a test run, muted by the environment, keeps its own settings out of the file)
+    if EnvH::getenv("HF_MUTE") == null && EnvH::getenv("ENGINE_MUTE") == null {
+        eng.capture_settings(&mut settings);
+        settings.set_bool("sound", sound_on);
+        settings.set_float("global_volume", global_volume);
+        if settings.dirty { settings.save(); }
+    }
     world.shutdown();
     eng.stop();
 }
