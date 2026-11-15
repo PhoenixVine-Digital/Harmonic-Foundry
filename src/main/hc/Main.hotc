@@ -1225,6 +1225,16 @@ fn main() {
         eng.dev_line("player {dev_ms(player.x)} {dev_ms(player.y)} {dev_ms(player.z)}");
         eng.dev_line("machines {machines.length()}  pieces {world.piece_count()}");
         // what the background loading has finished: the puppet (with its layers), the sounds, the ambient bed
+        // (files edited while the game runs, with ENGINE_WATCH=1 or the console's `watch on`: the new puppet and sounds are picked up)
+        var refetch = false;
+        if eng.assets.reloaded(puppet_handle) { hero_ready = false; }
+        var rs = 0;
+        while rs < sound_handles.length() {
+            if eng.assets.reloaded(sound_handles.get(rs)) { ids.set(rs, 0 - 1); refetch = true; }
+            rs = rs + 1;
+        }
+        if eng.assets.reloaded(chip_handle) { chip_id = 0 - 1; }
+        if eng.assets.reloaded(break_handle) { break_id = 0 - 1; }
         if !hero_ready && eng.assets.is_ready(puppet_handle) {
             puppet = eng.assets.model(puppet_handle);
             anim_idle = puppet.animation("idle");
@@ -1238,7 +1248,7 @@ fn main() {
             place_arm = Layer::new(puppet.mask_below("arm right"));
             hero_ready = true;
         }
-        if eng.assets.pending() > 0 || !ambient_started || chip_id < 0 || break_id < 0 {
+        if refetch || eng.assets.pending() > 0 || !ambient_started || chip_id < 0 || break_id < 0 {
             var si = 0;
             while si < ids.length() {
                 if ids.get(si) < 0 && eng.assets.is_ready(sound_handles.get(si)) { ids.set(si, eng.assets.sound(sound_handles.get(si))); }
