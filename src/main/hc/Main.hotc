@@ -912,6 +912,9 @@ fn main() {
     // the light on the machines and the player, and the look of the distance: a haze into the sky colour and darker corners
     eng.light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
     eng.ambient = Vec3 { x: 0.50f, y: 0.47f, z: 0.58f };
+    // the light from everywhere: cool lavender from the sky, a warm bounce from the ground (what faces up is brighter than what faces down)
+    eng.set_hemisphere(0.40f, 0.38f, 0.56f, 0.27f, 0.21f, 0.25f, 0.85f);
+    if EnvH::getenv("HF_FLATAMBIENT") != null { eng.hemisphere = 0.0f; }
     eng.fx.fog_density = 0.011f;
     eng.fx.fog_start = 26.0f;
     eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f;
