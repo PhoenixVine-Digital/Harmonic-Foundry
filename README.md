@@ -25,3 +25,7 @@ Next: missions asking for specific music, synth and MIDI instruments.
 - **Sequencer** (`=`): a source that plays an 8-step pattern instead of one note. Set steps in the Foundry panel (1:3 means step 1 plays note 3, `-` is a rest); new sequencers copy the pattern. Press E on a placed sequencer to edit it live.
 - **MIDI player** (`[`): plays a whole song, one step (an eighth note) per beat, all notes of a step at once, with the voice you picked (pluck, bell, saw, square, triangle). The area marker is now `]`.
 - Songs: `python tools/make_songs.py` writes two examples to `assets/midi` and converts every `.mid` there into `assets/songs.json`. Drop your own files in and run it again.
+
+## The instruments' sounds
+
+The five instruments (pluck, bell, and the synth's saw, square and triangle) are made by the engine's synthesizer when the game starts: forty notes (eight notes of C major from middle C on each), rendered on worker threads while the world is made, so starting costs next to nothing. `instrument_patches()` in `src/main/hc/Main.hotc` describes them. Tune them while playing with the console (the backtick key): `patch <voice 0-4> <setting> <number>` with a setting of attack, decay, sustain, release, cutoff, resonance, detune, pluck, fm, gain or vibrato makes the notes again at once (`patch 1 decay 3` for a longer bell). `HF_WAV_NOTES=1` plays the recorded note files in `assets` (`tools/make_notes.py`, `tools/make_synth.py`) instead, as the game did before. The console's `record <file.wav> [seconds]` writes what you hear to a file.
