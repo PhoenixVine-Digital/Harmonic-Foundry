@@ -1281,10 +1281,10 @@ fn main() {
     let act_dig = eng.actions.add("dig");
     eng.actions.bind_key(act_dig, 70);
     eng.actions.bind_pad_button(act_dig, PAD_X);
-    eng.actions.bind_pad_axis(act_dig, PAD_AXIS_RT, 1);
+    eng.actions.bind_pad_axis(act_dig, PAD_AXIS_LT, 1);
     let act_wave = eng.actions.add("wave");
     eng.actions.bind_key(act_wave, 86);
-    eng.actions.bind_pad_button(act_wave, PAD_Y);
+    eng.actions.bind_pad_button(act_wave, PAD_LSTICK);
     let act_look_x = eng.actions.add("look_x");
     eng.actions.bind_pad_axis(act_look_x, PAD_AXIS_RX, 1);
     let act_look_y = eng.actions.add("look_y");
@@ -1293,6 +1293,36 @@ fn main() {
     eng.actions.bind_pad_button(act_slot_next, PAD_RB);
     let act_slot_prev = eng.actions.add("slot_prev");
     eng.actions.bind_pad_button(act_slot_prev, PAD_LB);
+    // with a controller: the right trigger places (the left one digs), B turns what is placed, D-pad up opens every item, down edits the sequencer aimed at, left and
+    // right zoom, Y shows or hides the crafting list, Back pauses, pressing the right stick removes the area stood in, Start works the panels with the D-pad
+    let act_place = eng.actions.add("place");
+    eng.actions.bind_pad_axis(act_place, PAD_AXIS_RT, 1);
+    let act_rotate = eng.actions.add("rotate");
+    eng.actions.bind_key(act_rotate, 82);
+    eng.actions.bind_pad_button(act_rotate, PAD_B);
+    let act_pause = eng.actions.add("pause");
+    eng.actions.bind_key(act_pause, 80);
+    eng.actions.bind_pad_button(act_pause, PAD_BACK);
+    let act_items = eng.actions.add("all_items");
+    eng.actions.bind_key(act_items, 73);
+    eng.actions.bind_pad_button(act_items, PAD_UP);
+    let act_edit = eng.actions.add("edit");
+    eng.actions.bind_key(act_edit, 69);
+    eng.actions.bind_pad_button(act_edit, PAD_DOWN);
+    let act_zoom_in = eng.actions.add("zoom_in");
+    eng.actions.bind_pad_button(act_zoom_in, PAD_RIGHT);
+    let act_zoom_out = eng.actions.add("zoom_out");
+    eng.actions.bind_pad_button(act_zoom_out, PAD_LEFT);
+    let act_craft = eng.actions.add("craft_list");
+    eng.actions.bind_key(act_craft, 258);
+    eng.actions.bind_pad_button(act_craft, PAD_Y);
+    let act_help = eng.actions.add("help");
+    eng.actions.bind_key(act_help, 72);
+    let act_remove_area = eng.actions.add("remove_area");
+    eng.actions.bind_key(act_remove_area, 85);
+    eng.actions.bind_pad_button(act_remove_area, PAD_RSTICK);
+    // (Tab is the game's own now: the panels' navigation is on F1 and the controller's Start button)
+    eng.nav_key = 290;
     // the player's options (volume, full screen, the keys they chose) kept in the saves folder, applied now and written when they change and when the game ends
     var settings = Settings::load("{foundry_saves_dir()}/settings.json", "harmonic-foundry");
     eng.remember_default_bindings();
@@ -1742,7 +1772,10 @@ fn main() {
         let mouse_y = eng.mouse_y;
         let mouse_down = eng.mouse_down(0);
         let right_down = eng.mouse_down(1);
-        let pressed = mouse_down && !mouse_was_down;
+        // the controller's right trigger does what the mouse's left button does
+        let pad_mode = eng.using_pad() || EnvH::getenv("HF_PAD") != null;
+        let place_down = eng.actions.down(act_place);
+        let pressed = (mouse_down && !mouse_was_down) || eng.actions.pressed(act_place);
         mouse_was_down = mouse_down;
         var mdx = 0.0f;
         var mdy = 0.0f;
@@ -1781,15 +1814,15 @@ fn main() {
         if eng.key_pressed(61) { slot = hotbar.get(11); }
         if eng.key_pressed(91) { slot = hotbar.get(12); }
         if eng.key_pressed(93) { slot = hotbar.get(13); }
-        if eng.key_pressed(73) { show_items = !show_items; }
+        if eng.actions.pressed(act_items) { show_items = !show_items; }
         if eng.key_pressed(67) {
             if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
             slot = 15;
         }
-        if eng.key_pressed(82) { place_dir = (place_dir + 1) % 4; }
-        if eng.key_pressed(80) { playing = !playing; }
-        if eng.key_pressed(258) { show_craft = !show_craft; }
-        if eng.key_pressed(72) { show_help = !show_help; }
+        if eng.actions.pressed(act_rotate) { place_dir = (place_dir + 1) % 4; }
+        if eng.actions.pressed(act_pause) { playing = !playing; }
+        if eng.actions.pressed(act_craft) { show_craft = !show_craft; }
+        if eng.actions.pressed(act_help) { show_help = !show_help; }
 
         // walking: relative to the camera
         var walk_f = 0.0f;
@@ -1926,7 +1959,12 @@ fn main() {
         eng.mixer.set_muffle(under);
 
         // what the mouse points at: a machine or a block within reach
-        let ray = cam.ray(eng.width as Float, eng.height as Float, mouse_x, mouse_y);
+        var ray = cam.ray(eng.width as Float, eng.height as Float, mouse_x, mouse_y);
+        if pad_mode {
+            // with a controller there is no pointer: aim along where the camera looks, from the character's head (the line through the middle of the picture)
+            let look = cam.forward();
+            ray = EngineRay { x: cam.target_x, y: cam.target_y, z: cam.target_z, dx: look.x, dy: look.y, dz: look.z };
+        }
         let bhit = world.raycast(ray.x, ray.y, ray.z, ray.dx, ray.dy, ray.dz, 40.0f);
         var aim_machine = -1;
         var max_t = 40.0f;
@@ -1955,8 +1993,9 @@ fn main() {
             aim_ok = true;
         }
         // E on a sequencer: edit it (its pattern goes into the editor)
-        if eng.key_pressed(69) && aim_machine >= 0 && machines.kind_at(aim_machine) == 6 {
+        if eng.actions.pressed(act_edit) && aim_machine >= 0 && machines.kind_at(aim_machine) == 6 {
             selected_seq = aim_machine;
+            if pad_mode { eng.ui_navigate(true); }
             var ek = 0;
             while ek < 8 { pat.set(ek, machines.pat_at(aim_machine, ek)); ek = ek + 1; }
         }
@@ -2081,6 +2120,19 @@ fn main() {
         }
         if show_help {
             eng.ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 350.0f);
+            if pad_mode {
+                eng.ui.label_colored("left stick walk, A jump", 3);
+                eng.ui.label_colored("right stick turn, D-pad zoom", 3);
+                eng.ui.label_colored("left trigger / X: dig, pick up", 3);
+                eng.ui.label_colored("right trigger: place the item", 3);
+                eng.ui.label_colored("B: turn it, Back: pause", 3);
+                eng.ui.label_colored("D-pad down: edit sequencer", 3);
+                eng.ui.label_colored("D-pad up: every item", 3);
+                eng.ui.label_colored("LB / RB: pick the item", 3);
+                eng.ui.label_colored("Y: crafting list", 3);
+                eng.ui.label_colored("Start: D-pad works the panels", 3);
+                eng.ui.label_colored("(A press, X lift an item, B back)", 3);
+            } else {
             eng.ui.label_colored("WASD walk, Space jump", 3);
             eng.ui.label_colored("right-drag turn, wheel zoom", 3);
             eng.ui.label_colored("hold F: dig / pick up a machine", 3);
@@ -2093,6 +2145,7 @@ fn main() {
             eng.ui.label_colored("V: wave", 3);
             eng.ui.label_colored("(the character digs, places and jumps)", 3);
             eng.ui.label_colored("dig ore, craft machines, finish missions", 3);
+            }
             eng.ui.end_panel();
         }
         // the mission
@@ -2158,12 +2211,17 @@ fn main() {
             eng.ui.end_panel();
         }
 
-        let over_ui = eng.ui.wants_mouse();
+        let over_ui = eng.ui.wants_mouse() && !pad_mode;
         if !over_ui && wheel != 0.0f {
             cam_dist = cam_dist * (1.0f - 0.1f * wheel);
             if cam_dist < 3.0f { cam_dist = 3.0f; }
             if cam_dist > 30.0f { cam_dist = 30.0f; }
         }
+        // the D-pad zooms
+        if eng.actions.down(act_zoom_in) { cam_dist = cam_dist * (1.0f - 1.2f * dt); }
+        if eng.actions.down(act_zoom_out) { cam_dist = cam_dist * (1.0f + 1.2f * dt); }
+        if cam_dist < 3.0f { cam_dist = 3.0f; }
+        if cam_dist > 30.0f { cam_dist = 30.0f; }
         // the right stick turns the camera
         cam_yaw = cam_yaw + eng.actions.value(act_look_x) * 2.6f * dt;
         cam_pitch = cam_pitch - eng.actions.value(act_look_y) * 1.6f * dt;
@@ -2180,7 +2238,7 @@ fn main() {
 
         // using the hotbar item (left click) and digging (F or middle click... F): blocks are placed on the face aimed at, machines in the empty cell next to it
         if action_cooldown > 0 { action_cooldown = action_cooldown - 1; }
-        let want_use = mouse_down && !over_ui;
+        let want_use = (mouse_down && !over_ui) || place_down;
         let want_dig = eng.actions.down(act_dig);
         // digging a block takes time (ore the longest) and shows its progress; a machine comes back at once
         if !(want_dig && aim_ok && aim_machine < 0) { dig_t = 0.0f; }
@@ -2288,7 +2346,7 @@ fn main() {
             }
         }
         // U removes the area the player stands in
-        if eng.key_pressed(85) {
+        if eng.actions.pressed(act_remove_area) {
             var zr = machines.area_count() - 1;
             var removed = false;
             while zr >= 0 && !removed {
