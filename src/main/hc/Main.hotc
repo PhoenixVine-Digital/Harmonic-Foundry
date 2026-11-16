@@ -17,6 +17,7 @@ use terrain;
 use voxel;
 use ui;
 use stage;
+use editors;
 
 extern class EnvH = "java.lang.System" {
     static fn getenv(name: String) -> String;
@@ -316,6 +317,13 @@ fn instrument_pitch(note: Int) -> Int {
 fn render_instruments(bank: &mut SoundBank, mixer: &mut Mixer, ids: &mut Vec<Int>) {
     var voice = 0;
     while voice < 5 {
+        render_voice(bank, mixer, ids, voice);
+        voice = voice + 1;
+    }
+}
+
+// The eight notes of one instrument (made now if they have not been, and made quiet enough to mix).
+fn render_voice(bank: &mut SoundBank, mixer: &mut Mixer, ids: &mut Vec<Int>, voice: Int) {
         var note = 0;
         while note < 8 {
             let id = bank.sample_for(mixer, voice, instrument_pitch(note), 1.0f, 1.0f);
@@ -337,8 +345,6 @@ fn render_instruments(bank: &mut SoundBank, mixer: &mut Mixer, ids: &mut Vec<Int
             ids.set(sound_index(voice, note), id);
             note = note + 1;
         }
-        voice = voice + 1;
-    }
 }
 
 // ---- the hotbar: which item is on which of the fifteen places ----
@@ -1111,6 +1117,11 @@ fn foundry_saves_dir() -> String {
     return "saves";
 }
 
+// Where the changes made in the instrument editor are kept.
+fn instruments_file() -> String {
+    return "{foundry_saves_dir()}/instruments.json";
+}
+
 fn save_path(seed: Int) -> String {
     return "{foundry_saves_dir()}/foundry_{seed}.json";
 }
@@ -1318,6 +1329,8 @@ fn main() {
     eng.actions.bind_pad_button(act_craft, PAD_Y);
     let act_help = eng.actions.add("help");
     eng.actions.bind_key(act_help, 72);
+    let act_instruments = eng.actions.add("instrument_editor");
+    eng.actions.bind_key(act_instruments, 291);
     let act_remove_area = eng.actions.add("remove_area");
     eng.actions.bind_key(act_remove_area, 85);
     eng.actions.bind_pad_button(act_remove_area, PAD_RSTICK);
@@ -1406,7 +1419,8 @@ fn main() {
     let wav_notes = EnvH::getenv("HF_WAV_NOTES") != null;
     var bank = SoundBank::new(eng.mixer.rate);
     var instruments_pending = false;
-    var instruments = instrument_patches();
+    // (the player's own changes from the instrument editor, F2, are in a file beside the saves)
+    var instruments = patches_load(&instrument_patches(), instruments_file(), "harmonic-foundry");
     var ip = 0;
     while ip < instruments.length() {
         bank.add_voice(patch_copy(&instruments.get(ip)));
@@ -1605,6 +1619,9 @@ fn main() {
     var global_volume = settings.get_float("global_volume", 0.6f);
     var show_controls = EnvH::getenv("HF_CONTROLS") != null;
     var show_items = EnvH::getenv("HF_ITEMS") != null;
+    var show_instruments = EnvH::getenv("HF_EDITOR") != null;
+    var edit_voice = 0;
+    var voice_editor = PatchEditor::new();
     var hotbar = hotbar_from_text(settings.get_string("hotbar", ""));
     if settings.has("sound") { sound_on = settings.get_bool("sound", true); }
     var show_craft = true;
@@ -1815,6 +1832,7 @@ fn main() {
         if eng.key_pressed(91) { slot = hotbar.get(12); }
         if eng.key_pressed(93) { slot = hotbar.get(13); }
         if eng.actions.pressed(act_items) { show_items = !show_items; }
+        if eng.actions.pressed(act_instruments) { show_instruments = !show_instruments; }
         if eng.key_pressed(67) {
             if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
             slot = 15;
@@ -2041,23 +2059,13 @@ fn main() {
         var ed_label = "new sequencers play:";
         if selected_seq >= 0 && selected_seq < machines.length() && machines.kind_at(selected_seq) == 6 { ed_label = "editing the sequencer (E)"; } else { selected_seq = -1; }
         eng.ui.label_colored(ed_label, 3);
-        var prow = 0;
-        while prow < 2 {
-            eng.ui.row(4);
-            var pcol = 0;
-            while pcol < 4 {
-                let pk = prow * 4 + pcol;
-                var pl = "{pk + 1}:-";
-                if pat.get(pk) >= 0 { pl = "{pk + 1}:{pat.get(pk) + 1}"; }
-                if eng.ui.button(pl) {
-                    var nv = pat.get(pk) + 1;
-                    if nv > 7 { nv = -1; }
-                    pat.set(pk, nv);
-                    if selected_seq >= 0 { machines.set_pat(selected_seq, pk, nv); dirty = true; }
-                }
-                pcol = pcol + 1;
-            }
-            prow = prow + 1;
+        // the pattern: a step each column, a note each row (click to put a step on a note, click it again for a rest); the step just played is marked
+        var play_mark = -1;
+        if selected_seq >= 0 { play_mark = (machines.step_at(selected_seq) + 7) % 8; }
+        let step_ev = eng.ui.step_grid(8, &pat, play_mark);
+        if step_ev.step >= 0 {
+            pat.set(step_ev.step, step_ev.row);
+            if selected_seq >= 0 { machines.set_pat(selected_seq, step_ev.step, step_ev.row); dirty = true; }
         }
         var song_max = songs.names.length() - 1;
         if song_max < 1 { song_max = 1; }
@@ -2209,6 +2217,35 @@ fn main() {
             let all_event = eng.ui.item_grid_ex("items", 5, &all_ids, &all_counts, &item_names, slot - 1, true);
             eng.ui.label("drag one down to the pockets bar to put it there");
             eng.ui.end_panel();
+        }
+
+        // the instrument editor (F2): pick an instrument, change its sound with the sliders, hear it; when a slider is let go its notes are made again and kept in a file
+        if show_instruments {
+            eng.ui.begin_panel("Instruments  (F2 closes)", vw - 620.0f, 12.0f, 380.0f, 84.0f);
+            eng.ui.row(5);
+            var vi = 0;
+            while vi < 5 {
+                if eng.ui.tab(bank.voices.get(vi).name, vi == edit_voice) { edit_voice = vi; voice_editor.preset = 0; }
+                vi = vi + 1;
+            }
+            eng.ui.end_panel();
+            var working = patch_copy(&bank.voices.get(edit_voice));
+            let voice_edit = patch_editor(&mut eng.ui, "Sound of the {working.name}", vw - 620.0f, 100.0f, 380.0f, 480.0f, &mut working, &mut voice_editor);
+            if voice_edit.changed { bank.voices.set(edit_voice, working); }
+            if voice_edit.released {
+                bank.clear_voice(edit_voice);
+                render_voice(&mut bank, &mut eng.mixer, &mut ids, edit_voice);
+                if patches_save(&bank.voices, instruments_file(), "harmonic-foundry") { status = "instrument saved"; }
+            }
+            if voice_edit.audition && sound_on {
+                let first = eng.mixer.position() + eng.mixer.frames(0.05f);
+                var an = 0;
+                while an < 3 {
+                    let sid = ids.get(sound_index(edit_voice, an * 2));
+                    if sid >= 0 { eng.mixer.play_at(sid, first + eng.mixer.frames(0.4f * (an as Float)), 0.9f, 0.0f); }
+                    an = an + 1;
+                }
+            }
         }
 
         let over_ui = eng.ui.wants_mouse() && !pad_mode;
