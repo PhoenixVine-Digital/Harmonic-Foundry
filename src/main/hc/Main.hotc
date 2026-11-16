@@ -270,39 +270,6 @@ fn sound_index(voice: Int, note: Int) -> Int {
     return 16 + (voice - 2) * 8 + note;
 }
 
-// The five instruments as synthesizer patches (see the engine's `synth`): 0 pluck, 1 bell, 2 saw, 3 square, 4 triangle. Each plays the eight notes of C major from middle C
-// (`instrument_pitch`). Tune them with the console: `patch <voice> <setting> <number>`.
-fn instrument_patches() -> Vec<Patch> {
-    var out = Vec<Patch> { data: [], len: 0 };
-    var pluck = patch_pluck();
-    pluck.release = 0.3f;
-    out.push(pluck);
-    var bell = patch_bell();
-    bell.decay = 1.6f;
-    out.push(bell);
-    var saw = patch_default();
-    saw.name = "saw";
-    saw.wave1 = 2;
-    saw.attack = 0.015f;
-    saw.decay = 0.7f;
-    saw.sustain = 0.12f;
-    saw.release = 0.15f;
-    saw.cutoff = 3800.0f;
-    saw.resonance = 0.15f;
-    out.push(saw);
-    var square = patch_copy(&saw);
-    square.name = "square";
-    square.wave1 = 3;
-    square.level1 = 0.8f;
-    square.cutoff = 3000.0f;
-    out.push(square);
-    var tri = patch_copy(&saw);
-    tri.name = "triangle";
-    tri.wave1 = 1;
-    tri.cutoff = 0.0f;
-    out.push(tri);
-    return out;
-}
 
 // The MIDI note of note number 0 to 7 of the scale (C major from middle C).
 fn instrument_pitch(note: Int) -> Int {
@@ -598,18 +565,7 @@ fn machines_selftest() {
     if bad.length() == 0 { print("machines selftest: ok"); } else { print("machines selftest: FAILED:{bad}"); }
 }
 
-// Which sound set a machine plays with: 0 pluck, 1 bell, 2 saw, 3 square, 4 triangle. (The synth picks its wave with `period`, the MIDI player its voice.)
-fn voice_of(kind: Int, period: Int) -> Int {
-    if kind == 3 { return 0; }
-    if kind == 4 { return 1; }
-    if kind == 5 { return 2 + period; }
-    return period;
-}
 
-// A machine that plays a note put into it (as opposed to making or carrying them).
-fn is_voice(kind: Int) -> Bool {
-    return kind >= 3 && kind <= 5;
-}
 
 fn dir_dx(d: Int) -> Int {
     if d == 0 { return 1; }
@@ -623,17 +579,6 @@ fn dir_dz(d: Int) -> Int {
     return 0;
 }
 
-// What a machine of this kind is called in the thing editor (the kinds as the beat treats them: 1 makes notes, 2 carries them, 3 to 5 play them, 6 is a pattern, 7 a song).
-fn machine_kind_name(kind: Int) -> String {
-    if kind == 1 { return "source"; }
-    if kind == 2 { return "belt"; }
-    if kind == 3 { return "pluck"; }
-    if kind == 4 { return "bell"; }
-    if kind == 5 { return "synth"; }
-    if kind == 6 { return "sequencer"; }
-    if kind == 7 { return "midi player"; }
-    return "machine";
-}
 
 impl Machines {
     fn length(&self) -> Int {
@@ -1086,21 +1031,18 @@ fn draw_machines(eng: &Engine, m: &Machines, phase: Float, position: Long, rate:
         if flash < 0.0f || flash > 1.0f { flash = 0.0f; }
         let dx = dir_dx(m.dir_at(i)) as Float;
         let dz = dir_dz(m.dir_at(i)) as Float;
-        if k == 1 {
-            draw_box(eng, x, y + 0.35f, z, 0.4f, 0.35f, 0.4f, &Vec3 { x: 0.49f + flash * 0.4f, y: 0.34f + flash * 0.3f, z: 0.75f + flash * 0.2f });
-            draw_box(eng, x, y + 0.78f + flash * 0.1f, z, 0.2f, 0.08f, 0.2f, &note_tint(m.note_at(i)));
-            draw_box(eng, x + dx * 0.34f, y + 0.4f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
-        } else if k == 2 {
-            draw_box(eng, x, y + 0.04f, z, 0.44f, 0.04f, 0.44f, &Vec3 { x: 0.30f, y: 0.24f, z: 0.38f });
-            draw_box(eng, x + dx * 0.28f, y + 0.1f, z + dz * 0.28f, 0.11f, 0.03f, 0.11f, &Vec3 { x: 0.83f, y: 0.77f, z: 0.95f });
-        } else if k == 3 {
-            draw_box(eng, x, y + 0.5f + flash * 0.1f, z, 0.38f, 0.5f + flash * 0.1f, 0.38f, &Vec3 { x: 0.55f + flash * 0.4f, y: 0.74f + flash * 0.2f, z: 0.59f });
-        } else if k == 4 {
-            draw_box(eng, x, y + 0.45f + flash * 0.12f, z, 0.34f, 0.45f + flash * 0.12f, 0.34f, &Vec3 { x: 0.96f, y: 0.75f + flash * 0.2f, z: 0.23f + flash * 0.4f });
-            draw_box(eng, x, y + 1.0f + flash * 0.25f, z, 0.12f, 0.1f, 0.12f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
+        // the boxes of the machine, as the rules file has them
+        let look = machine_look(k);
+        var pi = 0;
+        while pi < look.parts.length() {
+            let p = look.parts.get(pi);
+            var col = Vec3 { x: p.r + flash * p.fr, y: p.g + flash * p.fg, z: p.b + flash * p.fb };
+            if p.tint == 1 { col = note_tint(m.note_at(i)); }
+            if p.tint == 2 { col = note_tint(m.period_at(i) * 2); }
+            draw_box(eng, x + p.ax + dx * p.forward, y + p.ay + flash * p.rise, z + p.az + dz * p.forward, p.hx - p.shrink * (m.period_at(i) as Float), p.hy + flash * p.grow, p.hz, &col);
+            pi = pi + 1;
         }
-        if k == 6 {
-            draw_box(eng, x, y + 0.25f, z, 0.44f, 0.25f, 0.44f, &Vec3 { x: 0.22f + flash * 0.5f, y: 0.42f + flash * 0.3f, z: 0.44f });
+        if look.step_bars {
             var sk = 0;
             let seq_steps = m.steps_at(i);
             let seq_gap = 0.8f / (seq_steps as Float);
@@ -1113,17 +1055,6 @@ fn draw_machines(eng: &Engine, m: &Machines, phase: Float, position: Long, rate:
                 draw_box(eng, x - 0.35f + (sk as Float) * seq_gap, y + 0.56f + lift, z, seq_gap * 0.45f, 0.05f + lift, 0.3f, &tint);
                 sk = sk + 1;
             }
-            draw_box(eng, x + dx * 0.34f, y + 0.3f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
-        }
-        if k == 7 {
-            draw_box(eng, x, y + 0.45f, z, 0.4f, 0.45f, 0.4f, &Vec3 { x: 0.82f + flash * 0.15f, y: 0.45f + flash * 0.3f, z: 0.55f });
-            draw_box(eng, x, y + 1.0f + flash * 0.2f, z, 0.28f, 0.08f, 0.28f, &note_tint(m.period_at(i) * 2));
-        }
-        if k == 5 {
-            draw_box(eng, x, y + 0.3f, z, 0.42f, 0.3f, 0.42f, &Vec3 { x: 0.30f + flash * 0.5f, y: 0.24f + flash * 0.3f, z: 0.42f + flash * 0.3f });
-            let wv = m.period_at(i);
-            draw_box(eng, x, y + 0.66f + flash * 0.12f, z, 0.34f - 0.06f * (wv as Float), 0.06f, 0.34f, &note_tint(m.note_at(i)));
-            draw_box(eng, x, y + 0.78f, z, 0.06f, 0.06f + flash * 0.3f, 0.06f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
         }
         if m.item_at(i) >= 0 {
             var px = x;
@@ -1512,7 +1443,7 @@ fn game_main() {
     var bank = SoundBank::new(eng.mixer.rate);
     var instruments_pending = false;
     // (the player's own changes from the instrument editor, F2, are in a file beside the saves)
-    var instruments = patches_load(&instrument_patches(), instruments_file(), "harmonic-foundry");
+    var instruments = patches_load(&rules_now().instruments, instruments_file(), "harmonic-foundry");
     var ip = 0;
     while ip < instruments.length() {
         bank.add_voice(patch_copy(&instruments.get(ip)));
@@ -1576,7 +1507,7 @@ fn game_main() {
     if loaded.ok {
         bpm = loaded.bpm;
         restored_player = loaded.has_player;
-        status = "loaded {save_path(seed)}";
+        status = ui_text1("status.loaded", save_path(seed));
     }
     sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
     // the world round the player is made by the background workers while a loading screen shows (a snapshot run, which has to come out the same every time, makes
@@ -1598,10 +1529,10 @@ fn game_main() {
             eng.end_2d();
             let px_mid = eng.ui.vw * 0.5f;
             let py_mid = eng.ui.vh * 0.5f;
-            eng.ui.begin_panel("Harmonic Foundry", px_mid - 190.0f, py_mid - 70.0f, 380.0f, 140.0f);
-            eng.ui.label("Making the world...");
+            eng.ui.begin_panel(ui_text("loading.title"), px_mid - 190.0f, py_mid - 70.0f, 380.0f, 140.0f);
+            eng.ui.label(ui_text("loading.making"));
             eng.ui.progress(progress, "{(progress * 100.0f) as Int}%");
-            eng.ui.label_colored("{eng.assets.pending()} sounds and models on their way", 3);
+            eng.ui.label_colored(ui_text1("loading.pending", "{eng.assets.pending()}"), 3);
             eng.ui.end_panel();
             eng.end_frame();
         }
@@ -1842,14 +1773,24 @@ fn game_main() {
         if eng.assets.reloaded(content_handle) {
             let again = rules_parse(eng.assets.text(content_handle));
             if again.ok {
+                let instruments_changed = again.rules.instruments_text != rules_now().instruments_text;
                 rules_install(again.rules);
+                if instruments_changed {
+                    // new instruments: their notes are made again (the player's own changes from the instrument editor stay on top)
+                    let fresh = patches_load(&rules_now().instruments, instruments_file(), "harmonic-foundry");
+                    var vi2 = 0;
+                    while vi2 < fresh.length() && vi2 < bank.voices.length() { bank.voices.set(vi2, patch_copy(&fresh.get(vi2))); vi2 = vi2 + 1; }
+                    bank.clear_cache();
+                    render_instruments(&mut bank, &mut eng.mixer, &mut ids);
+                    print("rules: instruments made again");
+                }
                 content_problems = Vec<String> { data: [], len: 0 };
-                status = "the rules were read again";
+                status = ui_text("status.rules_again");
                 eng.console_print("{rules_path()}: read again");
                 print("rules: read again");
             } else {
                 content_problems = again.errors;
-                status = "{rules_path()}: {content_problems.length()} problems, the old rules stay";
+                status = ui_text2("status.rules_problems", rules_path(), "{content_problems.length()}");
                 var cp = 0;
                 while cp < content_problems.length() { eng.console_print(content_problems.get(cp)); cp = cp + 1; }
                 print("rules: {content_problems.length()} problems: {content_problems.get(0)}");
@@ -2158,11 +2099,11 @@ fn game_main() {
         let vh = eng.ui.vh;
         var foundry_h = vh - 160.0f;
         if foundry_h > 560.0f { foundry_h = 560.0f; }
-        eng.ui.begin_panel("Foundry", 12.0f, 12.0f, 250.0f, foundry_h);
+        eng.ui.begin_panel(ui_text("panel.foundry"), 12.0f, 12.0f, 250.0f, foundry_h);
         if show_craft {
-            eng.ui.heading("Craft");
-            eng.ui.label_colored("st stone, br brassite,", 3);
-            eng.ui.label_colored("re resonite, ch chimeite", 3);
+            eng.ui.heading(ui_text("craft.heading"));
+            eng.ui.label_colored(ui_text("craft.legend1"), 3);
+            eng.ui.label_colored(ui_text("craft.legend2"), 3);
             var r = 0;
             while r < recipe_total() {
                 var label = "{item_name(recipe_makes(r))} x{recipe_count(r)}: {recipe_cost(r, 0)}st";
@@ -2178,13 +2119,13 @@ fn game_main() {
             }
             eng.ui.separator();
         }
-        eng.ui.heading("Settings");
-        note = ui_round(eng.ui.slider("Source note", note as Float, 0.0f, 7.0f));
-        period = ui_round(eng.ui.slider("Source every", period as Float, 1.0f, 8.0f));
-        synth_wave = ui_round(eng.ui.slider("Synth wave", synth_wave as Float, 0.0f, 2.0f));
+        eng.ui.heading(ui_text("settings.heading"));
+        note = ui_round(eng.ui.slider(ui_text("settings.source_note"), note as Float, 0.0f, 7.0f));
+        period = ui_round(eng.ui.slider(ui_text("settings.source_every"), period as Float, 1.0f, 8.0f));
+        synth_wave = ui_round(eng.ui.slider(ui_text("settings.synth_wave"), synth_wave as Float, 0.0f, 2.0f));
         eng.ui.separator();
-        var ed_label = "new sequencers play:";
-        if selected_seq >= 0 && selected_seq < machines.length() && machines.kind_at(selected_seq) == 6 { ed_label = "editing the sequencer (E)"; } else { selected_seq = -1; }
+        var ed_label = ui_text("seq.new");
+        if selected_seq >= 0 && selected_seq < machines.length() && machines.kind_at(selected_seq) == 6 { ed_label = ui_text("seq.editing"); } else { selected_seq = -1; }
         eng.ui.label_colored(ed_label, 3);
         // the pattern: a step each column, a note each row (click to put a step on a note, click it again for a rest); the step just played is marked
         var play_mark = -1;
@@ -2193,9 +2134,9 @@ fn game_main() {
         var sp = 0;
         while sp < pat_steps { shown_pat.push(pat.get(sp)); sp = sp + 1; }
         eng.ui.row(3);
-        if eng.ui.tab("4 steps", pat_steps == 4) { pat_steps = 4; }
-        if eng.ui.tab("8 steps", pat_steps == 8) { pat_steps = 8; }
-        if eng.ui.tab("16 steps", pat_steps == 16) { pat_steps = 16; }
+        if eng.ui.tab(ui_text("steps.4"), pat_steps == 4) { pat_steps = 4; }
+        if eng.ui.tab(ui_text("steps.8"), pat_steps == 8) { pat_steps = 8; }
+        if eng.ui.tab(ui_text("steps.16"), pat_steps == 16) { pat_steps = 16; }
         if selected_seq >= 0 && machines.steps_at(selected_seq) != pat_steps { machines.set_steps(selected_seq, pat_steps); dirty = true; }
         let step_ev = eng.ui.step_grid_wrapped(8, 8, &shown_pat, play_mark);
         if step_ev.step >= 0 {
@@ -2204,29 +2145,29 @@ fn game_main() {
         }
         var song_max = songs.names.length() - 1;
         if song_max < 1 { song_max = 1; }
-        song_sel = ui_round(eng.ui.slider("MIDI song", song_sel as Float, 0.0f, song_max as Float));
+        song_sel = ui_round(eng.ui.slider(ui_text("settings.midi_song"), song_sel as Float, 0.0f, song_max as Float));
         if song_sel < songs.names.length() { eng.ui.label_colored(songs.names.get(song_sel), 3); }
-        midi_voice = ui_round(eng.ui.slider("MIDI voice", midi_voice as Float, 0.0f, 4.0f));
-        bpm = eng.ui.slider("Tempo", bpm, 60.0f, 240.0f);
-        var dir_name = "east";
-        if place_dir == 1 { dir_name = "south"; }
-        if place_dir == 2 { dir_name = "west"; }
-        if place_dir == 3 { dir_name = "north"; }
+        midi_voice = ui_round(eng.ui.slider(ui_text("settings.midi_voice"), midi_voice as Float, 0.0f, 4.0f));
+        bpm = eng.ui.slider(ui_text("settings.tempo"), bpm, 60.0f, 240.0f);
+        var dir_name = ui_text("dir.east");
+        if place_dir == 1 { dir_name = ui_text("dir.south"); }
+        if place_dir == 2 { dir_name = ui_text("dir.west"); }
+        if place_dir == 3 { dir_name = ui_text("dir.north"); }
         eng.ui.row(2);
-        if eng.ui.button("Rotate (R)") { place_dir = (place_dir + 1) % 4; }
-        eng.ui.label_colored("faces {dir_name}", 3);
+        if eng.ui.button(ui_text("button.rotate")) { place_dir = (place_dir + 1) % 4; }
+        eng.ui.label_colored(ui_text1("label.faces", dir_name), 3);
         eng.ui.row(2);
-        var play_label = "Pause";
-        if !playing { play_label = "Play"; }
+        var play_label = ui_text("button.pause");
+        if !playing { play_label = ui_text("button.play"); }
         if eng.ui.button_primary(play_label) { playing = !playing; }
-        if eng.ui.button("Save") {
-            if foundry_save(&world, seed, &inventory, &machines, bpm, &player) { status = "saved"; dirty = false; }
+        if eng.ui.button(ui_text("button.save")) {
+            if foundry_save(&world, seed, &inventory, &machines, bpm, &player) { status = ui_text("status.saved"); dirty = false; }
         }
-        sound_on = eng.ui.checkbox("Sound", sound_on);
-        show_controls = eng.ui.checkbox("Controls", show_controls);
+        sound_on = eng.ui.checkbox(ui_text("check.sound"), sound_on);
+        show_controls = eng.ui.checkbox(ui_text("check.controls"), show_controls);
         eng.ui.row(2);
-        if eng.ui.button("UI smaller") { eng.ui_scale = foundry_ui_step(eng.ui_scale, -1); }
-        if eng.ui.button("UI bigger") { eng.ui_scale = foundry_ui_step(eng.ui_scale, 1); }
+        if eng.ui.button(ui_text("button.ui_smaller")) { eng.ui_scale = foundry_ui_step(eng.ui_scale, -1); }
+        if eng.ui.button(ui_text("button.ui_bigger")) { eng.ui_scale = foundry_ui_step(eng.ui_scale, 1); }
         eng.ui.label_colored("beat {machines.beats}  late {eng.mixer.late}", 3);
         if status.length() > 0 { eng.ui.label_colored(status, 2); }
         var shown_problems = 0;
@@ -2238,81 +2179,81 @@ fn game_main() {
 
         // the keys, changeable: click one and press the new key (the choice is written to the settings file at once)
         if show_controls {
-            if eng.controls_panel("Controls", 300.0f, 120.0f, 380.0f, 420.0f) {
+            if eng.controls_panel(ui_text("check.controls"), 300.0f, 120.0f, 380.0f, 420.0f) {
                 eng.capture_settings(&mut settings);
                 settings.save();
             }
         }
 
-        eng.ui.begin_panel("Music", vw - 230.0f, 12.0f, 218.0f, 260.0f);
-        global_volume = eng.ui.slider("Global bed", global_volume, 0.0f, 1.0f);
+        eng.ui.begin_panel(ui_text("panel.music"), vw - 230.0f, 12.0f, 218.0f, 260.0f);
+        global_volume = eng.ui.slider(ui_text("slider.global_bed"), global_volume, 0.0f, 1.0f);
         eng.ui.separator();
         if machines.area_count() > 0 {
-            eng.ui.label_colored("heard from here:", 3);
+            eng.ui.label_colored(ui_text("music.heard"), 3);
             var zl = 0;
             while zl < machines.area_count() && zl < 6 {
                 eng.ui.progress(eng.scape.zone_gain(zl), "area {zl + 1}");
                 zl = zl + 1;
             }
         } else {
-            eng.ui.label_colored("no areas: pick the", 3);
-            eng.ui.label_colored("area marker (]) and", 3);
-            eng.ui.label_colored("click two corners", 3);
+            eng.ui.label_colored(ui_text("music.no_areas.1"), 3);
+            eng.ui.label_colored(ui_text("music.no_areas.2"), 3);
+            eng.ui.label_colored(ui_text("music.no_areas.3"), 3);
         }
         eng.ui.end_panel();
 
         if dig_t > 0.0f {
-            eng.ui.begin_panel("Digging", vw * 0.5f - 70.0f, vh - 180.0f, 140.0f, 44.0f);
+            eng.ui.begin_panel(ui_text("panel.digging"), vw * 0.5f - 70.0f, vh - 180.0f, 140.0f, 44.0f);
             eng.ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), voxel_block_name(world.get(dig_x, dig_y, dig_z)));
             eng.ui.end_panel();
         }
         if show_help {
-            eng.ui.begin_panel("How to play (H hides)", 280.0f, 12.0f, 330.0f, 350.0f);
+            eng.ui.begin_panel(ui_text("panel.help"), 280.0f, 12.0f, 330.0f, 350.0f);
             if pad_mode {
-                eng.ui.label_colored("left stick walk, A jump", 3);
-                eng.ui.label_colored("right stick turn, D-pad zoom", 3);
-                eng.ui.label_colored("left trigger / X: dig, pick up", 3);
-                eng.ui.label_colored("right trigger: place the item", 3);
-                eng.ui.label_colored("B: turn it, Back: pause", 3);
-                eng.ui.label_colored("D-pad down: edit sequencer", 3);
-                eng.ui.label_colored("D-pad up: every item", 3);
-                eng.ui.label_colored("LB / RB: pick the item", 3);
-                eng.ui.label_colored("Y: crafting list", 3);
-                eng.ui.label_colored("Start: D-pad works the panels", 3);
-                eng.ui.label_colored("(A press, X lift an item, B back)", 3);
+                eng.ui.label_colored(ui_text("help.pad.1"), 3);
+                eng.ui.label_colored(ui_text("help.pad.2"), 3);
+                eng.ui.label_colored(ui_text("help.pad.3"), 3);
+                eng.ui.label_colored(ui_text("help.pad.4"), 3);
+                eng.ui.label_colored(ui_text("help.pad.5"), 3);
+                eng.ui.label_colored(ui_text("help.pad.6"), 3);
+                eng.ui.label_colored(ui_text("help.pad.7"), 3);
+                eng.ui.label_colored(ui_text("help.pad.8"), 3);
+                eng.ui.label_colored(ui_text("help.pad.9"), 3);
+                eng.ui.label_colored(ui_text("help.pad.10"), 3);
+                eng.ui.label_colored(ui_text("help.pad.11"), 3);
             } else {
-            eng.ui.label_colored("WASD walk, Space jump", 3);
-            eng.ui.label_colored("right-drag turn, wheel zoom", 3);
-            eng.ui.label_colored("hold F: dig / pick up a machine", 3);
-            eng.ui.label_colored("click: place the hotbar item", 3);
-            eng.ui.label_colored("R: turn what you place, P: pause", 3);
-            eng.ui.label_colored("E on a sequencer: edit it", 3);
-            eng.ui.label_colored("] + two clicks: make an area", 3);
-            eng.ui.label_colored("C: sand, snow, wood, leaves", 3);
-            eng.ui.label_colored("U: remove the area you stand in", 3);
-            eng.ui.label_colored("V: wave", 3);
-            eng.ui.label_colored("(the character digs, places and jumps)", 3);
-            eng.ui.label_colored("dig ore, craft machines, finish missions", 3);
+            eng.ui.label_colored(ui_text("help.kbd.1"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.2"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.3"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.4"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.5"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.6"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.7"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.8"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.9"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.10"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.11"), 3);
+            eng.ui.label_colored(ui_text("help.kbd.12"), 3);
             }
             eng.ui.end_panel();
         }
         // the mission
-        eng.ui.begin_panel("Mission", vw - 230.0f, 285.0f, 218.0f, 190.0f);
+        eng.ui.begin_panel(ui_text("panel.mission"), vw - 230.0f, 285.0f, 218.0f, 190.0f);
         if machines.mission < mission_count() {
             let need = mission_need(machines.mission);
             var have = mission_have(machines.mission, &machines);
             if have > need { have = need; }
-            eng.ui.label_colored("{machines.mission + 1} of {mission_count()}", 3);
+            eng.ui.label_colored(ui_text2("mission.of", "{machines.mission + 1}", "{mission_count()}"), 3);
             eng.ui.label_colored(mission_title(machines.mission), 3);
             eng.ui.progress((have as Float) / (need as Float), "{have} / {need}");
             if have >= need {
                 let prize = mission_reward(&mut inventory, machines.mission);
-                status = "mission done! {prize}";
+                status = ui_text1("status.mission_done", prize);
                 machines.mission = machines.mission + 1;
                 dirty = true;
             }
         } else {
-            eng.ui.label_colored("every mission done", 2);
+            eng.ui.label_colored(ui_text("mission.all_done"), 2);
         }
         eng.ui.end_panel();
 
@@ -2337,7 +2278,7 @@ fn game_main() {
             if item_here == 15 { item_counts.push(inventory.get(decor + 8)); } else { item_counts.push(inventory.get(item_here)); }
             hp = hp + 1;
         }
-        eng.ui.begin_panel("Pockets  (1 to 0 and - = [ ] pick, I opens them all)", 12.0f, vh - 130.0f, vw - 24.0f, 118.0f);
+        eng.ui.begin_panel(ui_text("panel.pockets"), 12.0f, vh - 130.0f, vw - 24.0f, 118.0f);
         let hotbar_event = eng.ui.item_grid_ex("hotbar", 15, &item_ids, &item_counts, &item_names, hotbar_place_of(&hotbar, slot), true);
         eng.ui.end_panel();
         if hotbar_event.clicked >= 0 { slot = hotbar.get(hotbar_event.clicked); }
@@ -2353,15 +2294,15 @@ fn game_main() {
                 if ai == 15 { all_counts.push(inventory.get(decor + 8)); } else { all_counts.push(inventory.get(ai)); }
                 ai = ai + 1;
             }
-            eng.ui.begin_panel("Everything (I closes)", vw - 400.0f, vh - 390.0f, 388.0f, 250.0f);
+            eng.ui.begin_panel(ui_text("panel.everything"), vw - 400.0f, vh - 390.0f, 388.0f, 250.0f);
             let all_event = eng.ui.item_grid_ex("items", 5, &all_ids, &all_counts, &item_names, slot - 1, true);
-            eng.ui.label("drag one down to the pockets bar to put it there");
+            eng.ui.label(ui_text("everything.hint"));
             eng.ui.end_panel();
         }
 
         // the instrument editor (F2): pick an instrument, change its sound with the sliders, hear it; when a slider is let go its notes are made again and kept in a file
         if show_instruments {
-            eng.ui.begin_panel("Instruments  (F2 closes)", vw - 620.0f, 12.0f, 380.0f, 84.0f);
+            eng.ui.begin_panel(ui_text("panel.instruments"), vw - 620.0f, 12.0f, 380.0f, 84.0f);
             eng.ui.row(5);
             var vi = 0;
             while vi < 5 {
@@ -2375,7 +2316,7 @@ fn game_main() {
             if voice_edit.released {
                 bank.clear_voice(edit_voice);
                 render_voice(&mut bank, &mut eng.mixer, &mut ids, edit_voice);
-                if patches_save(&bank.voices, instruments_file(), "harmonic-foundry") { status = "instrument saved"; }
+                if patches_save(&bank.voices, instruments_file(), "harmonic-foundry") { status = ui_text("status.instrument_saved"); }
             }
             if voice_edit.audition && sound_on {
                 let first = eng.mixer.position() + eng.mixer.frames(0.05f);
@@ -2461,7 +2402,7 @@ fn game_main() {
                 if target >= 7 { pocket = target + 8; }
                 if target > 0 && pocket < inventory.length() { inventory.set(pocket, inventory.get(pocket) + 1); }
                 if sound_on && break_id >= 0 { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, clock_pos, cx, cy, cz, 0.8f); }
-                if target >= 4 { status = "mined {voxel_block_name(target)}"; }
+                if target >= 4 { status = ui_text1("status.mined", voxel_block_name(target)); }
                 dirty = true;
                 dig_t = 0.0f;
             }
@@ -2522,7 +2463,7 @@ fn game_main() {
                     area_x = tx;
                     area_y = ty;
                     area_z = tz;
-                    status = "now click the opposite corner";
+                    status = ui_text("status.area_corner");
                 } else {
                     area_corner_set = false;
                     var x0 = area_x; if tx < x0 { x0 = tx; }
@@ -2535,7 +2476,7 @@ fn game_main() {
                         machines.add_area(((x0 + x1 + 1) as Float) * 0.5f, ((y0 + y1 + 9) as Float) * 0.5f - 2.0f, ((z0 + z1 + 1) as Float) * 0.5f,
                             ((x1 - x0 + 1) as Float) * 0.5f, ((y1 - y0 + 9) as Float) * 0.5f + 2.0f, ((z1 - z0 + 1) as Float) * 0.5f, 8.0f);
                         sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
-                        status = "made area {machines.area_count()}";
+                        status = ui_text1("status.area_made", "{machines.area_count()}");
                         dirty = true;
                     }
                 }
@@ -2550,7 +2491,7 @@ fn game_main() {
                     machines.remove_area(zr);
                     removed = true;
                     sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
-                    status = "removed an area";
+                    status = ui_text("status.area_removed");
                     dirty = true;
                 }
                 zr = zr - 1;

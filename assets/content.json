@@ -28,5 +28,135 @@
     { "title": "Synth: 5 synth notes",    "stat": "synth_notes",         "need": 5,  "reward": { "stone": 6, "resonite": 2, "chimeite": 2 } },
     { "title": "Build a sequencer",       "stat": "built", "kind": "sequencer", "need": 1, "reward": { "stone": 6, "brassite": 2, "chimeite": 3 } },
     { "title": "Build a MIDI player",     "stat": "built", "kind": "midi player", "need": 1, "reward": { "stone": 6, "brassite": 2, "resonite": 2 } }
-  ]
+  ],
+
+  "instruments": [
+    { "name": "pluck", "from": "pluck", "release": 0.3 },
+    { "name": "bell", "from": "bell", "decay": 1.6 },
+    { "name": "saw", "from": "default", "wave1": 2, "attack": 0.015, "decay": 0.7, "sustain": 0.12, "release": 0.15, "cutoff": 3800, "resonance": 0.15 },
+    { "name": "square", "from": "default", "wave1": 3, "level1": 0.8, "attack": 0.015, "decay": 0.7, "sustain": 0.12, "release": 0.15, "cutoff": 3000, "resonance": 0.15 },
+    { "name": "triangle", "from": "default", "wave1": 1, "attack": 0.015, "decay": 0.7, "sustain": 0.12, "release": 0.15, "cutoff": 0, "resonance": 0.15 }
+  ],
+
+  "machines": {
+    "source": { "name": "source",
+      "parts": [
+        { "at": [0, 0.35, 0], "size": [0.4, 0.35, 0.4], "color": [0.49, 0.34, 0.75], "flash": [0.4, 0.3, 0.2] },
+        { "at": [0, 0.78, 0], "size": [0.2, 0.08, 0.2], "tint": "note", "rise": 0.1 },
+        { "at": [0, 0.4, 0], "size": [0.1, 0.1, 0.1], "color": [0.95, 0.92, 0.85], "forward": 0.34 }
+      ] },
+    "belt": { "name": "belt",
+      "parts": [
+        { "at": [0, 0.04, 0], "size": [0.44, 0.04, 0.44], "color": [0.3, 0.24, 0.38] },
+        { "at": [0, 0.1, 0], "size": [0.11, 0.03, 0.11], "color": [0.83, 0.77, 0.95], "forward": 0.28 }
+      ] },
+    "pluck": { "name": "pluck", "plays": true,
+      "parts": [
+        { "at": [0, 0.5, 0], "size": [0.38, 0.5, 0.38], "color": [0.55, 0.74, 0.59], "flash": [0.4, 0.2, 0], "rise": 0.1, "grow": 0.1 }
+      ] },
+    "bell": { "name": "bell", "plays": true, "voice_base": 1,
+      "parts": [
+        { "at": [0, 0.45, 0], "size": [0.34, 0.45, 0.34], "color": [0.96, 0.75, 0.23], "flash": [0, 0.2, 0.4], "rise": 0.12, "grow": 0.12 },
+        { "at": [0, 1, 0], "size": [0.12, 0.1, 0.12], "color": [0.95, 0.92, 0.85], "rise": 0.25 }
+      ] },
+    "synth": { "name": "synth", "plays": true, "voice_base": 2, "voice_from_period": true,
+      "parts": [
+        { "at": [0, 0.3, 0], "size": [0.42, 0.3, 0.42], "color": [0.3, 0.24, 0.42], "flash": [0.5, 0.3, 0.3] },
+        { "at": [0, 0.66, 0], "size": [0.34, 0.06, 0.34], "tint": "note", "rise": 0.12, "shrink": 0.06 },
+        { "at": [0, 0.78, 0], "size": [0.06, 0.06, 0.06], "color": [0.95, 0.92, 0.85], "grow": 0.3 }
+      ] },
+    "sequencer": { "name": "sequencer", "step_bars": true,
+      "parts": [
+        { "at": [0, 0.25, 0], "size": [0.44, 0.25, 0.44], "color": [0.22, 0.42, 0.44], "flash": [0.5, 0.3, 0] },
+        { "at": [0, 0.3, 0], "size": [0.1, 0.1, 0.1], "color": [0.95, 0.92, 0.85], "forward": 0.34 }
+      ] },
+    "midi player": { "name": "midi player", "voice_from_period": true,
+      "parts": [
+        { "at": [0, 0.45, 0], "size": [0.4, 0.45, 0.4], "color": [0.82, 0.45, 0.55], "flash": [0.15, 0.3, 0] },
+        { "at": [0, 1, 0], "size": [0.28, 0.08, 0.28], "tint": "period2", "rise": 0.2 }
+      ] }
+  },
+
+  "strings": {
+    "loading.title": "Harmonic Foundry",
+    "loading.making": "Making the world...",
+    "panel.foundry": "Foundry",
+    "craft.heading": "Craft",
+    "craft.legend1": "st stone, br brassite,",
+    "craft.legend2": "re resonite, ch chimeite",
+    "settings.heading": "Settings",
+    "settings.source_note": "Source note",
+    "settings.source_every": "Source every",
+    "settings.synth_wave": "Synth wave",
+    "steps.4": "4 steps",
+    "steps.8": "8 steps",
+    "steps.16": "16 steps",
+    "settings.midi_song": "MIDI song",
+    "settings.midi_voice": "MIDI voice",
+    "settings.tempo": "Tempo",
+    "button.rotate": "Rotate (R)",
+    "dir.east": "east",
+    "dir.south": "south",
+    "dir.west": "west",
+    "dir.north": "north",
+    "button.pause": "Pause",
+    "button.play": "Play",
+    "button.save": "Save",
+    "status.saved": "saved",
+    "check.sound": "Sound",
+    "check.controls": "Controls",
+    "button.ui_smaller": "UI smaller",
+    "button.ui_bigger": "UI bigger",
+    "panel.music": "Music",
+    "slider.global_bed": "Global bed",
+    "music.heard": "heard from here:",
+    "music.no_areas.1": "no areas: pick the",
+    "music.no_areas.2": "area marker (]) and",
+    "music.no_areas.3": "click two corners",
+    "panel.digging": "Digging",
+    "panel.help": "How to play (H hides)",
+    "help.pad.1": "left stick walk, A jump",
+    "help.pad.2": "right stick turn, D-pad zoom",
+    "help.pad.3": "left trigger / X: dig, pick up",
+    "help.pad.4": "right trigger: place the item",
+    "help.pad.5": "B: turn it, Back: pause",
+    "help.pad.6": "D-pad down: edit sequencer",
+    "help.pad.7": "D-pad up: every item",
+    "help.pad.8": "LB / RB: pick the item",
+    "help.pad.9": "Y: crafting list",
+    "help.pad.10": "Start: D-pad works the panels",
+    "help.pad.11": "(A press, X lift an item, B back)",
+    "help.kbd.1": "WASD walk, Space jump",
+    "help.kbd.2": "right-drag turn, wheel zoom",
+    "help.kbd.3": "hold F: dig / pick up a machine",
+    "help.kbd.4": "click: place the hotbar item",
+    "help.kbd.5": "R: turn what you place, P: pause",
+    "help.kbd.6": "E on a sequencer: edit it",
+    "help.kbd.7": "] + two clicks: make an area",
+    "help.kbd.8": "C: sand, snow, wood, leaves",
+    "help.kbd.9": "U: remove the area you stand in",
+    "help.kbd.10": "V: wave",
+    "help.kbd.11": "(the character digs, places and jumps)",
+    "help.kbd.12": "dig ore, craft machines, finish missions",
+    "panel.mission": "Mission",
+    "mission.all_done": "every mission done",
+    "panel.pockets": "Pockets  (1 to 0 and - = [ ] pick, I opens them all)",
+    "panel.everything": "Everything (I closes)",
+    "everything.hint": "drag one down to the pockets bar to put it there",
+    "panel.instruments": "Instruments  (F2 closes)",
+    "status.instrument_saved": "instrument saved",
+    "status.area_corner": "now click the opposite corner",
+    "status.area_removed": "removed an area",
+    "seq.new": "new sequencers play:",
+    "seq.editing": "editing the sequencer (E)",
+    "status.rules_again": "the rules were read again",
+    "loading.pending": "{0} sounds and models on their way",
+    "status.loaded": "loaded {0}",
+    "status.rules_problems": "{0}: {1} problems, the old rules stay",
+    "label.faces": "faces {0}",
+    "mission.of": "{0} of {1}",
+    "status.mission_done": "mission done! {0}",
+    "status.mined": "mined {0}",
+    "status.area_made": "made area {0}"
+  }
 }

@@ -31,24 +31,22 @@ fn rules_stats() -> Vec<String> {
     return s;
 }
 
-// The kind number of a machine called this ("sequencer", "midi player": see `machine_kind_name`), or -1.
+// The keys of the kinds of machine in the rules file, in the order of their kind numbers 1 to 7: what a mission's "kind" says and what the file's "machines" is keyed by.
+fn rules_machine_names() -> Vec<String> {
+    var n = Vec<String> { data: [], len: 0 };
+    n.push("source"); n.push("belt"); n.push("pluck"); n.push("bell"); n.push("synth"); n.push("sequencer"); n.push("midi player");
+    return n;
+}
+
+// The kind number for a key ("sequencer": 6), or -1.
 fn rules_machine_kind(name: String) -> Int {
-    var k = 1;
-    while k <= 7 {
-        if machine_kind_name(k) == name { return k; }
+    let keys = rules_machine_names();
+    var k = 0;
+    while k < keys.length() {
+        if keys.get(k) == name { return k + 1; }
         k = k + 1;
     }
     return -1;
-}
-
-fn rules_machine_names() -> Vec<String> {
-    var n = Vec<String> { data: [], len: 0 };
-    var k = 1;
-    while k <= 7 {
-        n.push(machine_kind_name(k));
-        k = k + 1;
-    }
-    return n;
 }
 
 struct Recipe {
@@ -68,6 +66,29 @@ struct Mission {
     reward: Vec<Int>,
 }
 
+// One box of a machine's look: where it is from the middle of the bottom of the block (`ax` `ay` `az`, and `forward` more along the way the machine faces), its half sizes,
+// its colour and how much more of each colour it has while it flashes (`fr` `fg` `fb`), how far it rises and how much taller it grows then (`rise`, `grow`), how much narrower
+// it is for each step of the machine's period (`shrink`, for the synth's wave), and whether its colour comes from the machine's note (1) or twice its period (2) instead.
+struct MachinePart {
+    ax: Float, ay: Float, az: Float,
+    hx: Float, hy: Float, hz: Float,
+    r: Float, g: Float, b: Float,
+    fr: Float, fg: Float, fb: Float,
+    rise: Float, grow: Float, forward: Float, shrink: Float,
+    tint: Int,
+}
+
+// What a kind of machine is called and looks like, and how it sounds: `plays` (it plays the notes put into it), the instrument it plays (`voice_base`, and plus its period when
+// `voice_from_period`), and whether the steps of its pattern are drawn on top (`step_bars`).
+struct MachineLook {
+    name: String,
+    plays: Bool,
+    voice_base: Int,
+    voice_from_period: Bool,
+    step_bars: Bool,
+    parts: Vec<MachinePart>,
+}
+
 struct Rules {
     // the name of each item number, how many seconds each block takes to dig (index 0: the time for a block not listed), the recipes, the missions, and the pockets at the start
     names: Vec<String>,
@@ -75,6 +96,13 @@ struct Rules {
     recipes: Vec<Recipe>,
     missions: Vec<Mission>,
     start: Vec<Int>,
+    // the look of each kind of machine (index 0 is not one), and the words of the screens: the keys and their texts
+    machines: Vec<MachineLook>,
+    string_keys: Vec<String>,
+    string_values: Vec<String>,
+    // the five instruments the machines play (pluck, bell and the synth's three waves) as synthesizer patches, and the file's text of them (to tell when they changed)
+    instruments: Vec<Patch>,
+    instruments_text: String,
 }
 
 struct RulesResult {
@@ -98,7 +126,15 @@ fn rules_blank() -> Rules {
     var start = Vec<Int> { data: [], len: 0 };
     var s = 0;
     while s < 19 { start.push(0); s = s + 1; }
-    return Rules { names: names, dig: dig, recipes: Vec<Recipe> { data: [], len: 0 }, missions: Vec<Mission> { data: [], len: 0 }, start: start };
+    var machines = Vec<MachineLook> { data: [], len: 0 };
+    var mk = 0;
+    while mk <= 7 {
+        machines.push(MachineLook { name: "machine", plays: false, voice_base: 0, voice_from_period: false, step_bars: false, parts: Vec<MachinePart> { data: [], len: 0 } });
+        mk = mk + 1;
+    }
+    return Rules { names: names, dig: dig, recipes: Vec<Recipe> { data: [], len: 0 }, missions: Vec<Mission> { data: [], len: 0 }, start: start,
+        machines: machines, string_keys: Vec<String> { data: [], len: 0 }, string_values: Vec<String> { data: [], len: 0 },
+        instruments: Vec<Patch> { data: [], len: 0 }, instruments_text: "" };
 }
 
 fn rules_block_names() -> Vec<String> {
@@ -137,7 +173,7 @@ fn rules_parse(text: String) -> RulesResult {
     match json_parse(text) {
         Ok { value: doc } => {
             var top = Vec<String> { data: [], len: 0 };
-            top.push("_help"); top.push("start"); top.push("names"); top.push("dig_seconds"); top.push("recipes"); top.push("missions");
+            top.push("_help"); top.push("start"); top.push("names"); top.push("dig_seconds"); top.push("recipes"); top.push("missions"); top.push("machines"); top.push("strings"); top.push("instruments");
             r.check_keys(&doc, "", &top);
             // the pockets at the start
             let start = r.object(&doc, "", "start");
@@ -273,12 +309,182 @@ fn rules_parse(text: String) -> RulesResult {
                 }
                 mi = mi + 1;
             }
+            // the instruments
+            if !json_has(&doc, "instruments") { r.problem("", "instruments: missing (the five sounds the machines play)"); }
+            let instruments = r.list(&doc, "", "instruments");
+            if json_len(&instruments) != 5 && json_has(&doc, "instruments") { r.problem("instruments", "there must be 5 (pluck, bell and three synth waves), found {json_len(&instruments)}"); }
+            var presets = Vec<String> { data: [], len: 0 };
+            presets.push("default"); presets.push("pluck"); presets.push("bell"); presets.push("pad"); presets.push("bass"); presets.push("lead"); presets.push("organ"); presets.push("kick"); presets.push("snare"); presets.push("hat");
+            var instrument_keys = patch_keys();
+            instrument_keys.push("name");
+            instrument_keys.push("from");
+            var ii = 0;
+            while ii < json_len(&instruments) {
+                match json_at(&instruments, ii) {
+                    Some { value: entry } => {
+                        let ipath = "instruments[{ii}]";
+                        if content_kind(&entry) != 4 {
+                            r.problem(ipath, "expected an object");
+                        } else {
+                            r.check_keys(&entry, ipath, &instrument_keys);
+                            var made = patch_default();
+                            let from = r.str(&entry, ipath, "from", "default");
+                            if r.check_word("{ipath}.from", from, &presets) { made = rules_preset(from); }
+                            made.name = r.str(&entry, ipath, "name", from);
+                            let keys = patch_keys();
+                            var ik = 0;
+                            while ik < keys.length() {
+                                if json_has(&entry, keys.get(ik)) {
+                                    let value = r.num(&entry, ipath, keys.get(ik), patch_get(&made, keys.get(ik)));
+                                    if value < patch_min(keys.get(ik)) || value > patch_max(keys.get(ik)) {
+                                        r.problem("{ipath}.{keys.get(ik)}", "must be from {patch_min(keys.get(ik))} to {patch_max(keys.get(ik))}, found {value}");
+                                    } else {
+                                        let ignored = patch_set(&mut made, keys.get(ik), value);
+                                    }
+                                }
+                                ik = ik + 1;
+                            }
+                            rules.instruments.push(made);
+                        }
+                    }
+                    None => {}
+                }
+                ii = ii + 1;
+            }
+            rules.instruments_text = json_to_string(&instruments);
+            // the machines
+            if !json_has(&doc, "machines") { r.problem("", "machines: missing (the look and sound of each kind of machine)"); }
+            let machines = r.object(&doc, "", "machines");
+            r.check_keys(&machines, "machines", &rules_machine_names());
+            let machine_keys = rules_machine_names();
+            var mki = 0;
+            while mki < machine_keys.length() {
+                let mpath = "machines.{machine_keys.get(mki)}";
+                if !json_has(&machines, machine_keys.get(mki)) {
+                    r.problem(mpath, "missing");
+                } else {
+                    let entry = json_get_or_null(&machines, machine_keys.get(mki));
+                    if content_kind(&entry) != 4 {
+                        r.problem(mpath, "expected an object");
+                    } else {
+                        var ek = Vec<String> { data: [], len: 0 };
+                        ek.push("name"); ek.push("plays"); ek.push("voice_base"); ek.push("voice_from_period"); ek.push("step_bars"); ek.push("parts");
+                        r.check_keys(&entry, mpath, &ek);
+                        var look = MachineLook { name: r.str(&entry, mpath, "name", machine_keys.get(mki)), plays: rules_flag(&mut r, &entry, mpath, "plays"), voice_base: r.int(&entry, mpath, "voice_base", 0),
+                            voice_from_period: rules_flag(&mut r, &entry, mpath, "voice_from_period"), step_bars: rules_flag(&mut r, &entry, mpath, "step_bars"), parts: Vec<MachinePart> { data: [], len: 0 } };
+                        if look.voice_base < 0 || look.voice_base > 4 { r.problem("{mpath}.voice_base", "must be 0 to 4 (the instruments)"); look.voice_base = 0; }
+                        let parts = r.list(&entry, mpath, "parts");
+                        var pi = 0;
+                        while pi < json_len(&parts) {
+                            match json_at(&parts, pi) {
+                                Some { value: pe } => {
+                                    let ppath = "{mpath}.parts[{pi}]";
+                                    if content_kind(&pe) != 4 {
+                                        r.problem(ppath, "expected an object");
+                                    } else {
+                                        var pk = Vec<String> { data: [], len: 0 };
+                                        pk.push("at"); pk.push("size"); pk.push("color"); pk.push("flash"); pk.push("tint"); pk.push("rise"); pk.push("grow"); pk.push("forward"); pk.push("shrink");
+                                        r.check_keys(&pe, ppath, &pk);
+                                        let at = rules_triple(&mut r, &pe, ppath, "at", 0.0f);
+                                        if !json_has(&pe, "size") { r.problem(ppath, "size: missing"); }
+                                        let size = rules_triple(&mut r, &pe, ppath, "size", 0.1f);
+                                        let color = rules_triple(&mut r, &pe, ppath, "color", 1.0f);
+                                        let flash = rules_triple(&mut r, &pe, ppath, "flash", 0.0f);
+                                        var tint = 0;
+                                        let tint_name = r.str(&pe, ppath, "tint", "");
+                                        if tint_name.length() > 0 {
+                                            var tints = Vec<String> { data: [], len: 0 };
+                                            tints.push("note"); tints.push("period2");
+                                            if r.check_word("{ppath}.tint", tint_name, &tints) { if tint_name == "note" { tint = 1; } else { tint = 2; } }
+                                        }
+                                        look.parts.push(MachinePart { ax: at.get(0), ay: at.get(1), az: at.get(2), hx: size.get(0), hy: size.get(1), hz: size.get(2), r: color.get(0), g: color.get(1), b: color.get(2),
+                                            fr: flash.get(0), fg: flash.get(1), fb: flash.get(2), rise: r.num(&pe, ppath, "rise", 0.0f), grow: r.num(&pe, ppath, "grow", 0.0f),
+                                            forward: r.num(&pe, ppath, "forward", 0.0f), shrink: r.num(&pe, ppath, "shrink", 0.0f), tint: tint });
+                                    }
+                                }
+                                None => {}
+                            }
+                            pi = pi + 1;
+                        }
+                        rules.machines.set(mki + 1, look);
+                    }
+                }
+                mki = mki + 1;
+            }
+            // the words of the screens: every text the game uses must be there, and nothing else
+            if !json_has(&doc, "strings") { r.problem("", "strings: missing (the words of the screens)"); }
+            let strings = r.object(&doc, "", "strings");
+            let wanted = rules_string_keys();
+            r.check_keys(&strings, "strings", &wanted);
+            var si = 0;
+            while si < wanted.length() {
+                if json_has(&strings, wanted.get(si)) {
+                    let text = r.str(&strings, "strings", wanted.get(si), "");
+                    rules.string_keys.push(wanted.get(si));
+                    rules.string_values.push(text);
+                } else if json_has(&doc, "strings") {
+                    r.problem("strings.{wanted.get(si)}", "missing");
+                }
+                si = si + 1;
+            }
             if json_has(&doc, "recipes") && rules.recipes.length() == 0 && r.ok() { r.problem("recipes", "there are no recipes"); }
             if json_has(&doc, "missions") && rules.missions.length() == 0 && r.ok() { r.problem("missions", "there are no missions"); }
         }
         Err { error } => { r.problem("", "not valid JSON: {error}"); }
     }
     return RulesResult { ok: r.ok(), rules: rules, errors: r.errors };
+}
+
+// The synthesizer preset a patch in the rules file starts from.
+fn rules_preset(name: String) -> Patch {
+    if name == "pluck" { return patch_pluck(); }
+    if name == "bell" { return patch_bell(); }
+    if name == "pad" { return patch_pad(); }
+    if name == "bass" { return patch_bass(); }
+    if name == "lead" { return patch_lead(); }
+    if name == "organ" { return patch_organ(); }
+    if name == "kick" { return patch_kick(); }
+    if name == "snare" { return patch_snare(); }
+    if name == "hat" { return patch_hat(); }
+    return patch_default();
+}
+
+// A tick box value (true or false; false when it is not there).
+fn rules_flag(r: &mut ContentReader, entry: &Json, path: String, key: String) -> Bool {
+    if !json_has(entry, key) { return false; }
+    let v = json_get_or_null(entry, key);
+    if content_kind(&v) != 2 {
+        r.problem("{path}.{key}", "expected true or false");
+        return false;
+    }
+    return json_as_bool(&v, false);
+}
+
+// Three numbers in a list ([x, y, z]); `fill` three times when it is not there.
+fn rules_triple(r: &mut ContentReader, entry: &Json, path: String, key: String, fill: Float) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    out.push(fill); out.push(fill); out.push(fill);
+    if !json_has(entry, key) { return out; }
+    let list = r.list(entry, path, key);
+    if json_len(&list) != 3 {
+        r.problem("{path}.{key}", "expected 3 numbers, found {json_len(&list)}");
+        return out;
+    }
+    var i = 0;
+    var good = true;
+    var got = Vec<Float> { data: [], len: 0 };
+    while i < 3 {
+        match json_at(&list, i) {
+            Some { value: v } => {
+                if content_kind(&v) != 0 { r.problem("{path}.{key}[{i}]", "expected a number, found {content_kind_name(content_kind(&v))}"); good = false; got.push(fill); }
+                else { got.push(json_as_double(&v, 0.0) as Float); }
+            }
+            None => { got.push(fill); }
+        }
+        i = i + 1;
+    }
+    if good { return got; }
+    return out;
 }
 
 // ---- the rules in use ----
@@ -385,6 +591,74 @@ fn mission_reward(inv: &mut Vec<Int>, i: Int) -> String {
     return text;
 }
 
+// Every text key the game uses (a key the file lacks, or a key in the file the game does not use, is reported).
+fn rules_string_keys() -> Vec<String> {
+    var k = Vec<String> { data: [], len: 0 };
+    k.push("loading.title"); k.push("loading.making"); k.push("panel.foundry"); k.push("craft.heading");
+    k.push("craft.legend1"); k.push("craft.legend2"); k.push("settings.heading"); k.push("settings.source_note");
+    k.push("settings.source_every"); k.push("settings.synth_wave"); k.push("steps.4"); k.push("steps.8");
+    k.push("steps.16"); k.push("settings.midi_song"); k.push("settings.midi_voice"); k.push("settings.tempo");
+    k.push("button.rotate"); k.push("dir.east"); k.push("dir.south"); k.push("dir.west");
+    k.push("dir.north"); k.push("button.pause"); k.push("button.play"); k.push("button.save");
+    k.push("status.saved"); k.push("check.sound"); k.push("check.controls"); k.push("button.ui_smaller");
+    k.push("button.ui_bigger"); k.push("panel.music"); k.push("slider.global_bed"); k.push("music.heard");
+    k.push("music.no_areas.1"); k.push("music.no_areas.2"); k.push("music.no_areas.3"); k.push("panel.digging");
+    k.push("panel.help"); k.push("help.pad.1"); k.push("help.pad.2"); k.push("help.pad.3");
+    k.push("help.pad.4"); k.push("help.pad.5"); k.push("help.pad.6"); k.push("help.pad.7");
+    k.push("help.pad.8"); k.push("help.pad.9"); k.push("help.pad.10"); k.push("help.pad.11");
+    k.push("help.kbd.1"); k.push("help.kbd.2"); k.push("help.kbd.3"); k.push("help.kbd.4");
+    k.push("help.kbd.5"); k.push("help.kbd.6"); k.push("help.kbd.7"); k.push("help.kbd.8");
+    k.push("help.kbd.9"); k.push("help.kbd.10"); k.push("help.kbd.11"); k.push("help.kbd.12");
+    k.push("panel.mission"); k.push("mission.all_done"); k.push("panel.pockets"); k.push("panel.everything");
+    k.push("everything.hint"); k.push("panel.instruments"); k.push("status.instrument_saved"); k.push("status.area_corner");
+    k.push("status.area_removed"); k.push("seq.new"); k.push("seq.editing"); k.push("status.rules_again");
+    k.push("loading.pending"); k.push("status.loaded"); k.push("status.rules_problems"); k.push("label.faces");
+    k.push("mission.of"); k.push("status.mission_done"); k.push("status.mined"); k.push("status.area_made");
+    return k;
+}
+// The text for a key of the strings table (the key itself when there is no such text, which shows a mistake on the screen at once), and with `{0}` and `{1}` filled in.
+fn ui_text(key: String) -> String {
+    let r = rules_now();
+    var i = 0;
+    while i < r.string_keys.length() {
+        if r.string_keys.get(i) == key { return r.string_values.get(i); }
+        i = i + 1;
+    }
+    return key;
+}
+
+fn ui_text1(key: String, a: String) -> String {
+    return str_replace(ui_text(key), "\{0}", a);
+}
+
+fn ui_text2(key: String, a: String, b: String) -> String {
+    return str_replace(str_replace(ui_text(key), "\{0}", a), "\{1}", b);
+}
+
+// The look of a kind of machine (the blank one for a number that is not a kind).
+fn machine_look(kind: Int) -> MachineLook {
+    let r = rules_now();
+    if kind >= 1 && kind < r.machines.length() { return r.machines.get(kind); }
+    return r.machines.get(0);
+}
+
+// What a machine of this kind is called in the thing editor.
+fn machine_kind_name(kind: Int) -> String {
+    return machine_look(kind).name;
+}
+
+// Which instrument a machine plays: 0 pluck, 1 bell, 2 to 4 the synth's waves, from its kind and period.
+fn voice_of(kind: Int, period: Int) -> Int {
+    let look = machine_look(kind);
+    if look.voice_from_period { return look.voice_base + period; }
+    return look.voice_base;
+}
+
+// A machine that plays a note put into it (as opposed to making or carrying them).
+fn is_voice(kind: Int) -> Bool {
+    return machine_look(kind).plays;
+}
+
 // ---- a check of the rules file (HF_SELFTEST=1) ----
 
 fn rules_problem_with(errors: &Vec<String>, part: String) -> Bool {
@@ -443,6 +717,33 @@ fn rules_selftest() {
     if pockets.get(3) != 38 || pockets.get(4) != 4 || pockets.get(5) != 4 || pockets.get(6) != 5 { bad = bad + " rewards given;"; }
     if mission_title(10) != "All missions done" { bad = bad + " after the last mission;"; }
 
+    // the machines: names, which instrument each plays, which play, how they look
+    if machine_kind_name(1) != "source" || machine_kind_name(2) != "belt" || machine_kind_name(3) != "pluck" || machine_kind_name(4) != "bell" || machine_kind_name(5) != "synth" || machine_kind_name(6) != "sequencer" || machine_kind_name(7) != "midi player" { bad = bad + " machine names;"; }
+    if voice_of(3, 0) != 0 || voice_of(4, 0) != 1 || voice_of(5, 0) != 2 || voice_of(5, 2) != 4 || voice_of(7, 3) != 3 || voice_of(7, 0) != 0 { bad = bad + " voices;"; }
+    if !is_voice(3) || !is_voice(4) || !is_voice(5) || is_voice(1) || is_voice(2) || is_voice(6) || is_voice(7) || is_voice(99) { bad = bad + " which machines play;"; }
+    if machine_look(1).parts.length() != 3 || machine_look(2).parts.length() != 2 || machine_look(5).parts.length() != 3 || !machine_look(6).step_bars || machine_look(1).step_bars { bad = bad + " machine looks;"; }
+    let source_box = machine_look(1).parts.get(0);
+    if source_box.hx != 0.4f || source_box.hy != 0.35f || source_box.r != 0.49f || source_box.fr != 0.4f || machine_look(1).parts.get(1).tint != 1 || machine_look(7).parts.get(1).tint != 2 || machine_look(5).parts.get(1).shrink != 0.06f { bad = bad + " machine boxes;"; }
+    // the instruments: five patches with the settings they had when they were written in code
+    let voices = rules_now().instruments;
+    if voices.length() != 5 || voices.get(0).name != "pluck" || voices.get(1).name != "bell" || voices.get(2).name != "saw" || voices.get(3).name != "square" || voices.get(4).name != "triangle" { bad = bad + " instrument names;"; }
+    if voices.length() == 5 {
+        if !near_enough(voices.get(0).release, 0.3f) || !near_enough(voices.get(0).pluck, patch_pluck().pluck) || !near_enough(voices.get(1).decay, 1.6f) || !near_enough(voices.get(1).fm_index, patch_bell().fm_index) { bad = bad + " pluck and bell;"; }
+        if voices.get(2).wave1 != 2 || voices.get(3).wave1 != 3 || voices.get(4).wave1 != 1 || !near_enough(voices.get(2).cutoff, 3800.0f) || !near_enough(voices.get(3).cutoff, 3000.0f) || !near_enough(voices.get(4).cutoff, 0.0f) || !near_enough(voices.get(3).level1, 0.8f) || !near_enough(voices.get(2).sustain, 0.12f) { bad = bad + " the synth waves;"; }
+    }
+    // the words
+    if ui_text("panel.help") != "How to play (H hides)" || ui_text("button.save") != "Save" || ui_text("help.pad.1") != "left stick walk, A jump" { bad = bad + " texts;"; }
+    if ui_text1("status.mined", "stone") != "mined stone" || ui_text2("mission.of", "3", "10") != "3 of 10" || ui_text1("label.faces", "east") != "faces east" { bad = bad + " texts with parts;"; }
+    if ui_text("not a key") != "not a key" { bad = bad + " a key with no text shows itself;"; }
+    let all_keys = rules_string_keys();
+    var missing_text = "";
+    var ki = 0;
+    while ki < all_keys.length() {
+        if ui_text(all_keys.get(ki)) == all_keys.get(ki) { missing_text = missing_text + " " + all_keys.get(ki); }
+        ki = ki + 1;
+    }
+    if missing_text.length() > 0 { bad = bad + " keys with no text:{missing_text};"; }
+
     // mistakes in a file
     match fs_read_file(rules_path()) {
         Ok { value: good } => {
@@ -466,10 +767,33 @@ fn rules_selftest() {
             if no_recipes.ok || !rules_problem_with(&no_recipes.errors, "recipes: missing") { bad = bad + " no recipes;"; }
             let no_kind = rules_parse(str_replace(good, "\"kind\": \"sequencer\", ", ""));
             if no_kind.ok || !rules_problem_with(&no_kind.errors, "missions[8]: kind: missing") { bad = bad + " built without a kind;"; }
+            let no_text = rules_parse(str_replace(good, "\"status.saved\": \"saved\",", ""));
+            if no_text.ok || !rules_problem_with(&no_text.errors, "strings.status.saved: missing") { bad = bad + " a missing text;"; }
+            let typo_text = rules_parse(str_replace(good, "\"status.saved\"", "\"status.savd\""));
+            if typo_text.ok || !rules_problem_with(&typo_text.errors, "unknown setting 'status.savd' (did you mean 'status.saved'?)") { bad = bad + " a mistyped text key;"; }
+            let short_triple = rules_parse(str_replace(good, "\"at\": [0, 0.35, 0]", "\"at\": [0, 0.35]"));
+            if short_triple.ok || !rules_problem_with(&short_triple.errors, "machines.source.parts[0].at: expected 3 numbers, found 2") { bad = bad + " a short list of numbers;"; }
+            let bad_tint = rules_parse(str_replace(good, "\"tint\": \"note\", \"rise\": 0.1,", "\"tint\": \"nots\", \"rise\": 0.1,"));
+            let bad_tint2 = rules_parse(str_replace(good, "\"tint\": \"note\"", "\"tint\": \"nots\""));
+            if bad_tint2.ok || !rules_problem_with(&bad_tint2.errors, "machines.source.parts[1].tint: 'nots' is not known (did you mean 'note'?)") { bad = bad + " an unknown tint;"; }
+            let bad_voice = rules_parse(str_replace(good, "\"voice_base\": 1", "\"voice_base\": 9"));
+            if bad_voice.ok || !rules_problem_with(&bad_voice.errors, "machines.bell.voice_base: must be 0 to 4") { bad = bad + " a voice that does not exist;"; }
+            let no_machine = rules_parse(str_replace(good, "\"belt\": \{ \"name\": \"belt\",", "\"beltt\": \{ \"name\": \"belt\","));
+            if no_machine.ok || !rules_problem_with(&no_machine.errors, "machines.belt: missing") || !rules_problem_with(&no_machine.errors, "unknown setting 'beltt' (did you mean 'belt'?)") { bad = bad + " a machine kind left out;"; }
+            let loud = rules_parse(str_replace(good, "\"release\": 0.3 \}", "\"release\": 99 \}"));
+            if loud.ok || !rules_problem_with(&loud.errors, "instruments[0].release: must be from") { bad = bad + " an instrument setting out of range;"; }
+            let misspelt = rules_parse(str_replace(good, "\"from\": \"pluck\"", "\"from\": \"plock\""));
+            if misspelt.ok || !rules_problem_with(&misspelt.errors, "instruments[0].from: 'plock' is not known (did you mean 'pluck'?)") { bad = bad + " an unknown preset;"; }
             let two = rules_parse(str_replace(str_replace(good, "\"count\": 4", "\"count\": \"four\""), "\"stat\": \"hits\"", "\"stat\": \"hitz\""));
             if two.errors.length() < 2 { bad = bad + " both problems reported;"; }
         }
         Err { error } => { bad = bad + " cannot read the file;"; }
     }
     if bad.length() == 0 { print("rules selftest: ok"); } else { print("rules selftest: FAILED:{bad}"); }
+}
+
+fn near_enough(a: Float, b: Float) -> Bool {
+    var d = a - b;
+    if d < 0.0f { d = 0.0f - d; }
+    return d < 0.0001f;
 }
