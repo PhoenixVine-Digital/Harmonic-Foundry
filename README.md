@@ -33,3 +33,7 @@ The five instruments (pluck, bell, and the synth's saw, square and triangle) are
 ## The pockets bar and the item grid
 
 The bar at the bottom is a grid of fifteen places, one for each kind of thing (blocks, ores, machines, the decor block), each showing how many you have (red at none). Click a place or press 1 to 9, 0, - = [ ] to choose it; drag one place onto another to swap them. Press **I** for a panel with every kind of thing: drag one from there down to a place on the bar to put it there (it changes places with what was there). The arrangement is kept in the settings file (`hotbar`). `HF_ITEMS=1` starts with that panel open; `HF_SELFTEST=1` checks the rearranging functions and exits.
+
+## How the machines are kept
+
+Every machine is an entity on an engine `Stage` (kind "machine", its cell as its place, and `kind`, `dir`, `note`, `period`, `count`, `item`, `fx`, `fz`, `step`, `p0` to `p7` as settings), and the save file (layout 2) holds that stage as it is, so anything added to a machine later is saved without more code. Belts keep the notes on them across a save. Saves from before (layout 1, a list of machines) still load. A machine's number in the code is its place in the order they were made; it goes down by one when an earlier machine is removed. Each beat works on a plain-list copy of the machines and writes the changes back at the end.
