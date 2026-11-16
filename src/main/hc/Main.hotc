@@ -513,6 +513,14 @@ fn areas_from_list(m: &mut Machines, list: &Json) {
 // A check of the machines (run with HF_SELFTEST=1): placing, finding, removing, patterns, a save of the stage, and a save in the old layout.
 fn machines_selftest() {
     var bad = "";
+    // items and machine kinds: the belt item makes a belt, the source item a source, and they come back as the same items
+    if kind_of_item(7) != 2 || kind_of_item(8) != 1 || kind_of_item(9) != 3 || kind_of_item(13) != 7 { bad = bad + " item to kind;"; }
+    var item = 7;
+    while item <= 13 {
+        if item_of_kind(kind_of_item(item)) != item { bad = bad + " kind back to item {item};"; }
+        item = item + 1;
+    }
+    if machine_kind_name(kind_of_item(7)) != "belt" || machine_kind_name(kind_of_item(8)) != "source" || machine_kind_name(kind_of_item(12)) != "sequencer" { bad = bad + " item names against machine names;"; }
     var m = machines_new();
     m.add(1, 5, 2, 5, 0, 3, 2);
     m.add(2, 6, 2, 5, 1, 0, 4);
@@ -1050,6 +1058,20 @@ fn item_name(id: Int) -> String {
     if id == 12 { return "seq"; }
     if id == 13 { return "midi"; }
     return "area";
+}
+
+// Which machine kind a hotbar item makes, and which item a machine comes back as when it is picked up. Items 7 and 8 are the belt and the source, but the beat calls a source
+// kind 1 and a belt kind 2 (what the saves hold), so those two are swapped; the rest are the item number minus 6.
+fn kind_of_item(item: Int) -> Int {
+    if item == 7 { return 2; }
+    if item == 8 { return 1; }
+    return item - 6;
+}
+
+fn item_of_kind(kind: Int) -> Int {
+    if kind == 1 { return 8; }
+    if kind == 2 { return 7; }
+    return kind + 6;
 }
 
 fn starting_inventory() -> Vec<Int> {
@@ -2443,7 +2465,7 @@ fn game_main() {
         if !(want_dig && aim_ok && aim_machine < 0) { dig_t = 0.0f; }
         if aim_ok && action_cooldown == 0 && want_dig && aim_machine >= 0 {
             let mk = machines.kind_at(aim_machine);
-            inventory.set(6 + mk, inventory.get(6 + mk) + 1);
+            inventory.set(item_of_kind(mk), inventory.get(item_of_kind(mk)) + 1);
             machines.remove_at(aim_machine);
             selected_seq = -1;
             dirty = true;
@@ -2507,7 +2529,7 @@ fn game_main() {
                     if slot == 11 { per = synth_wave; }
                     if slot == 13 { per = midi_voice; nt = song_sel; }
                     if slot == 12 { nt = pat.get(0); }
-                    machines.add(slot - 6, tx, ty, tz, place_dir, nt, per);
+                    machines.add(kind_of_item(slot), tx, ty, tz, place_dir, nt, per);
                     place_flag = true;
                     if slot == 12 {
                         let ni = machines.length() - 1;
