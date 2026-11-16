@@ -18,6 +18,7 @@ use voxel;
 use ui;
 use stage;
 use editors;
+use crash;
 
 extern class EnvH = "java.lang.System" {
     static fn getenv(name: String) -> String;
@@ -1268,13 +1269,29 @@ fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, m: &Machines) {
     }
 }
 
+// What the player runs: the game, and if it stops with an error a `crash.log` beside it says why (with the version it was packaged as, see `build_info`).
 fn main() {
+    let info = build_info();
+    try {
+        game_main();
+    } catch (e: CrashError) {
+        crash_report("Harmonic Foundry", &info, e, "crash.log");
+        crash_exit(1);
+    }
+}
+
+fn game_main() {
+    // (a test of the crash report: HF_CRASH_TEST=anything stops the game with an error at once)
+    if EnvH::getenv("HF_CRASH_TEST") != null { let boom = JIntegerH::parseInt(EnvH::getenv("HF_CRASH_TEST")); }
     if EnvH::getenv("HF_SELFTEST") != null {
         hotbar_selftest();
         machines_selftest();
         return;
     }
-    var eng = Engine::start("Harmonic Foundry", 1100, 720);
+    let build = build_info();
+    var title = "Harmonic Foundry";
+    if build.version != "dev" { title = "Harmonic Foundry {build.version}"; }
+    var eng = Engine::start(title, 1100, 720);
     // a roomy, slightly dark reverb for the areas to send to (see `sync_zones`)
     eng.mixer.set_reverb(0.75f, 0.5f, 0.9f);
     // what the player can do, on keyboard and on a controller (the cursor still aims, so placing and using stay on the mouse)
@@ -1738,6 +1755,7 @@ fn main() {
         }
         eng.dev_line("player {dev_ms(player.x)} {dev_ms(player.y)} {dev_ms(player.z)}");
         eng.dev_line("machines {machines.length()}  pieces {world.piece_count()}");
+        eng.dev_line(build_info_text(&build));
         if instruments_pending {
             let collect_start = EnvH::currentTimeMillis();
             bank.collect(&mut eng.mixer);
