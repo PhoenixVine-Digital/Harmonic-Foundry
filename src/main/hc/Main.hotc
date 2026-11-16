@@ -19,6 +19,7 @@ use ui;
 use stage;
 use editors;
 use crash;
+use content;
 
 extern class EnvH = "java.lang.System" {
     static fn getenv(name: String) -> String;
@@ -958,33 +959,8 @@ fn popcount(v: Int) -> Int {
     return n;
 }
 
-fn mission_count() -> Int { return 10; }
 
-fn mission_title(i: Int) -> String {
-    if i == 0 { return "First sound"; }
-    if i == 1 { return "A tune: 3 pluck notes"; }
-    if i == 2 { return "Chimes: 6 bell notes"; }
-    if i == 3 { return "Pluck+bell together x3"; }
-    if i == 4 { return "2 players in one area"; }
-    if i == 5 { return "Scale: 8 notes in all"; }
-    if i == 6 { return "10 machines+areas"; }
-    if i == 7 { return "Synth: 5 synth notes"; }
-    if i == 8 { return "Build a sequencer"; }
-    if i == 9 { return "Build a MIDI player"; }
-    return "All missions done";
-}
 
-fn mission_need(i: Int) -> Int {
-    if i == 0 { return 1; }
-    if i == 1 { return 3; }
-    if i == 2 { return 6; }
-    if i == 3 { return 3; }
-    if i == 4 { return 2; }
-    if i == 5 { return 8; }
-    if i == 6 { return 10; }
-    if i == 7 { return 5; }
-    return 1;
-}
 
 fn instruments_in_areas(m: &Machines) -> Int {
     var best = 0;
@@ -1013,52 +989,25 @@ fn count_kind(m: &Machines, kind: Int) -> Int {
 }
 
 fn mission_have(i: Int, m: &Machines) -> Int {
-    if i == 0 { return m.hits; }
-    if i == 1 { return popcount(m.pmask); }
-    if i == 2 { return popcount(m.bmask); }
-    if i == 3 { return m.chords; }
-    if i == 4 { return instruments_in_areas(m); }
-    if i == 5 { return popcount(m.pmask | m.bmask); }
-    if i == 6 { return m.length() + m.area_count(); }
-    if i == 7 { return popcount(m.smask); }
-    if i == 8 { return count_kind(m, 6); }
-    if i == 9 { return count_kind(m, 7); }
+    let stat = mission_stat(i);
+    if stat == "hits" { return m.hits; }
+    if stat == "pluck_notes" { return popcount(m.pmask); }
+    if stat == "bell_notes" { return popcount(m.bmask); }
+    if stat == "synth_notes" { return popcount(m.smask); }
+    if stat == "notes_all" { return popcount(m.pmask | m.bmask); }
+    if stat == "chords" { return m.chords; }
+    if stat == "instruments_in_area" { return instruments_in_areas(m); }
+    if stat == "things" { return m.length() + m.area_count(); }
+    if stat == "built" { return count_kind(m, mission_kind(i)); }
     return 0;
 }
 
-// What finishing mission i gives: 4 brassite, 5 resonite, 6 chimeite (and a little stone).
-fn mission_reward(inv: &mut Vec<Int>, i: Int) -> String {
-    inv.set(3, inv.get(3) + 6);
-    if i % 3 == 0 { inv.set(4, inv.get(4) + 2); inv.set(5, inv.get(5) + 2); return "+2 brassite, +2 resonite, +6 stone"; }
-    if i % 3 == 1 { inv.set(5, inv.get(5) + 2); inv.set(6, inv.get(6) + 2); return "+2 resonite, +2 chimeite, +6 stone"; }
-    inv.set(4, inv.get(4) + 2); inv.set(6, inv.get(6) + 3); return "+2 brassite, +3 chimeite, +6 stone";
-}
 
 // ---- items and recipes ----
 //
 // Items 1 to 6 are the blocks (grass, dirt, stone, brassite, resonite, chimeite), 7 to 10 the machines (belt, source, pluck, bell), 11 the area marker.
 
-// Seconds to dig a block with bare hands: soft earth is quick, stone slower, ore slowest.
-fn dig_time(id: Int) -> Float {
-    if id == 1 || id == 2 { return 0.25f; }
-    if id == 3 { return 0.5f; }
-    if id == 7 || id == 8 { return 0.25f; }
-    if id == 9 { return 0.6f; }
-    if id == 10 { return 0.15f; }
-    return 1.0f;
-}
 
-fn item_name(id: Int) -> String {
-    if id >= 1 && id <= 6 { return voxel_block_name(id); }
-    if id == 7 { return "belt"; }
-    if id == 8 { return "source"; }
-    if id == 9 { return "pluck"; }
-    if id == 10 { return "bell"; }
-    if id == 11 { return "synth"; }
-    if id == 12 { return "seq"; }
-    if id == 13 { return "midi"; }
-    return "area";
-}
 
 // Which machine kind a hotbar item makes, and which item a machine comes back as when it is picked up. Items 7 and 8 are the belt and the source, but the beat calls a source
 // kind 1 and a belt kind 2 (what the saves hold), so those two are swapped; the rest are the item number minus 6.
@@ -1074,35 +1023,9 @@ fn item_of_kind(kind: Int) -> Int {
     return kind + 6;
 }
 
-fn starting_inventory() -> Vec<Int> {
-    var inv = Vec<Int> { data: [], len: 0 };
-    var i = 0;
-    while i < 19 { inv.push(0); i = i + 1; }
-    inv.set(2, 12);
-    inv.set(3, 20);
-    return inv;
-}
 
-// What a recipe makes (an item), how many, and what it costs: (stone, brassite, resonite, chimeite).
-fn recipe_makes(r: Int) -> Int { return 7 + r; }
 
-fn recipe_count(r: Int) -> Int {
-    if r == 0 { return 4; }
-    return 1;
-}
 
-fn recipe_cost(r: Int, material: Int) -> Int {
-    // material 0 stone, 1 brassite, 2 resonite, 3 chimeite
-    if r == 0 { if material == 0 { return 2; } return 0; }
-    if r == 1 { if material == 0 { return 3; } if material == 1 { return 1; } return 0; }
-    if r == 2 { if material == 0 { return 3; } if material == 2 { return 1; } return 0; }
-    if r == 3 { if material == 0 { return 3; } if material == 3 { return 1; } return 0; }
-    if r == 4 { if material == 0 { return 3; } return 2; }
-    if r == 5 { if material == 0 { return 4; } if material == 3 { return 0; } return 2; }
-    if material == 0 { return 4; }
-    if material == 1 { return 0; }
-    return 3;
-}
 
 fn can_craft(inv: &Vec<Int>, r: Int) -> Bool {
     return inv.get(3) >= recipe_cost(r, 0) && inv.get(4) >= recipe_cost(r, 1) && inv.get(5) >= recipe_cost(r, 2) && inv.get(6) >= recipe_cost(r, 3);
@@ -1398,11 +1321,37 @@ fn main() {
     }
 }
 
+// Reads the rules file for the game to start with; a file that is missing or wrong stops the game saying what is wrong (a shipped game has a good one).
+fn rules_load_or_stop() {
+    match fs_read_file(rules_path()) {
+        Ok { value: text } => {
+            let result = rules_parse(text);
+            if result.ok {
+                rules_install(result.rules);
+            } else {
+                var all = "";
+                var i = 0;
+                while i < result.errors.length() { all = all + "\n  " + result.errors.get(i); i = i + 1; }
+                print("{rules_path()} has problems:{all}");
+                crash_dialog("Harmonic Foundry", "The rules file {rules_path()} has problems:{all}");
+                crash_exit(1);
+            }
+        }
+        Err { error } => {
+            print("cannot read {rules_path()}: {error}");
+            crash_dialog("Harmonic Foundry", "Cannot read the rules file {rules_path()}: {error}");
+            crash_exit(1);
+        }
+    }
+}
+
 fn game_main() {
     // (a test of the crash report: HF_CRASH_TEST=anything stops the game with an error at once)
     if EnvH::getenv("HF_CRASH_TEST") != null { let boom = JIntegerH::parseInt(EnvH::getenv("HF_CRASH_TEST")); }
+    rules_load_or_stop();
     if EnvH::getenv("HF_SELFTEST") != null {
         hotbar_selftest();
+        rules_selftest();
         machines_selftest();
         return;
     }
@@ -1410,6 +1359,10 @@ fn game_main() {
     var title = "Harmonic Foundry";
     if build.version != "dev" { title = "Harmonic Foundry {build.version}"; }
     var eng = Engine::start(title, 1100, 720);
+    // the rules file is watched when the game runs from the source: save content.json and the new rules are used at once (a file with problems is refused, with the list)
+    let content_handle = eng.assets.load_text(rules_path());
+    if build.version == "dev" { eng.assets.set_watch(true); }
+    var content_problems = Vec<String> { data: [], len: 0 };
     // a roomy, slightly dark reverb for the areas to send to (see `sync_zones`)
     eng.mixer.set_reverb(0.75f, 0.5f, 0.9f);
     // what the player can do, on keyboard and on a controller (the cursor still aims, so placing and using stay on the mouse)
@@ -1886,6 +1839,22 @@ fn game_main() {
         eng.dev_line("player {dev_ms(player.x)} {dev_ms(player.y)} {dev_ms(player.z)}");
         eng.dev_line("machines {machines.length()}  pieces {world.piece_count()}");
         eng.dev_line(build_info_text(&build));
+        if eng.assets.reloaded(content_handle) {
+            let again = rules_parse(eng.assets.text(content_handle));
+            if again.ok {
+                rules_install(again.rules);
+                content_problems = Vec<String> { data: [], len: 0 };
+                status = "the rules were read again";
+                eng.console_print("{rules_path()}: read again");
+                print("rules: read again");
+            } else {
+                content_problems = again.errors;
+                status = "{rules_path()}: {content_problems.length()} problems, the old rules stay";
+                var cp = 0;
+                while cp < content_problems.length() { eng.console_print(content_problems.get(cp)); cp = cp + 1; }
+                print("rules: {content_problems.length()} problems: {content_problems.get(0)}");
+            }
+        }
         if instruments_pending {
             let collect_start = EnvH::currentTimeMillis();
             bank.collect(&mut eng.mixer);
@@ -2195,7 +2164,7 @@ fn game_main() {
             eng.ui.label_colored("st stone, br brassite,", 3);
             eng.ui.label_colored("re resonite, ch chimeite", 3);
             var r = 0;
-            while r < 7 {
+            while r < recipe_total() {
                 var label = "{item_name(recipe_makes(r))} x{recipe_count(r)}: {recipe_cost(r, 0)}st";
                 if recipe_cost(r, 1) > 0 { label = "{label} {recipe_cost(r, 1)}br"; }
                 if recipe_cost(r, 2) > 0 { label = "{label} {recipe_cost(r, 2)}re"; }
@@ -2260,6 +2229,11 @@ fn game_main() {
         if eng.ui.button("UI bigger") { eng.ui_scale = foundry_ui_step(eng.ui_scale, 1); }
         eng.ui.label_colored("beat {machines.beats}  late {eng.mixer.late}", 3);
         if status.length() > 0 { eng.ui.label_colored(status, 2); }
+        var shown_problems = 0;
+        while shown_problems < content_problems.length() && shown_problems < 3 {
+            eng.ui.text_wrapped(content_problems.get(shown_problems));
+            shown_problems = shown_problems + 1;
+        }
         eng.ui.end_panel();
 
         // the keys, changeable: click one and press the new key (the choice is written to the settings file at once)
@@ -2289,7 +2263,7 @@ fn game_main() {
 
         if dig_t > 0.0f {
             eng.ui.begin_panel("Digging", vw * 0.5f - 70.0f, vh - 180.0f, 140.0f, 44.0f);
-            eng.ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), item_name(world.get(dig_x, dig_y, dig_z)));
+            eng.ui.progress(dig_t / dig_time(world.get(dig_x, dig_y, dig_z)), voxel_block_name(world.get(dig_x, dig_y, dig_z)));
             eng.ui.end_panel();
         }
         if show_help {
@@ -2487,7 +2461,7 @@ fn game_main() {
                 if target >= 7 { pocket = target + 8; }
                 if target > 0 && pocket < inventory.length() { inventory.set(pocket, inventory.get(pocket) + 1); }
                 if sound_on && break_id >= 0 { let bv = eng.scape.play_at_point(&mut eng.mixer, break_id, clock_pos, cx, cy, cz, 0.8f); }
-                if target >= 4 { status = "mined {item_name(target)}"; }
+                if target >= 4 { status = "mined {voxel_block_name(target)}"; }
                 dirty = true;
                 dig_t = 0.0f;
             }

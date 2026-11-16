@@ -1,0 +1,475 @@
+// The rules of Harmonic Foundry as data: what the items are called, how long blocks take to dig, what the recipes cost, what the missions ask for and give, and what the player
+// starts with. They are in `assets/content.json` and read by `rules_parse` (with the engine's `content` reader, so a mistake in the file is reported with its place in it,
+// "recipes[2].cost.stone: expected a number, found text"); a game started from the source reads the file again when it is saved (see `rules_check_reload` in Main.hotc).
+// Only the words that code has to know are in code: the item names (a recipe says "makes": "belt"), the kinds of things a mission can count (`rules_stats`) and the kinds of
+// machine ("built": "sequencer").
+
+// The name of each item number (0 is not an item): 1 to 6 the blocks, 7 to 13 the machines, 14 the area marker.
+fn rules_item_keys() -> Vec<String> {
+    var k = Vec<String> { data: [], len: 0 };
+    k.push("");
+    k.push("grass"); k.push("dirt"); k.push("stone"); k.push("brassite"); k.push("resonite"); k.push("chimeite");
+    k.push("belt"); k.push("source"); k.push("pluck"); k.push("bell"); k.push("synth"); k.push("seq"); k.push("midi"); k.push("area");
+    return k;
+}
+
+fn rules_item_index(key: String) -> Int {
+    let keys = rules_item_keys();
+    var i = 1;
+    while i < keys.length() {
+        if keys.get(i) == key { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// What a mission can count (the numbers come from what the machines have done and where they stand).
+fn rules_stats() -> Vec<String> {
+    var s = Vec<String> { data: [], len: 0 };
+    s.push("hits"); s.push("pluck_notes"); s.push("bell_notes"); s.push("synth_notes"); s.push("notes_all"); s.push("chords");
+    s.push("instruments_in_area"); s.push("things"); s.push("built");
+    return s;
+}
+
+// The kind number of a machine called this ("sequencer", "midi player": see `machine_kind_name`), or -1.
+fn rules_machine_kind(name: String) -> Int {
+    var k = 1;
+    while k <= 7 {
+        if machine_kind_name(k) == name { return k; }
+        k = k + 1;
+    }
+    return -1;
+}
+
+fn rules_machine_names() -> Vec<String> {
+    var n = Vec<String> { data: [], len: 0 };
+    var k = 1;
+    while k <= 7 {
+        n.push(machine_kind_name(k));
+        k = k + 1;
+    }
+    return n;
+}
+
+struct Recipe {
+    makes: Int,
+    count: Int,
+    // stone, brassite, resonite, chimeite
+    cost: Vec<Int>,
+}
+
+struct Mission {
+    title: String,
+    stat: String,
+    need: Int,
+    // for the stat "built": the kind of machine
+    kind: Int,
+    // what it gives, by item number
+    reward: Vec<Int>,
+}
+
+struct Rules {
+    // the name of each item number, how many seconds each block takes to dig (index 0: the time for a block not listed), the recipes, the missions, and the pockets at the start
+    names: Vec<String>,
+    dig: Vec<Float>,
+    recipes: Vec<Recipe>,
+    missions: Vec<Mission>,
+    start: Vec<Int>,
+}
+
+struct RulesResult {
+    ok: Bool,
+    rules: Rules,
+    errors: Vec<String>,
+}
+
+fn rules_blank() -> Rules {
+    var names = Vec<String> { data: [], len: 0 };
+    let keys = rules_item_keys();
+    var i = 0;
+    while i < keys.length() {
+        names.push(keys.get(i));
+        i = i + 1;
+    }
+    names.push("decor");
+    var dig = Vec<Float> { data: [], len: 0 };
+    var d = 0;
+    while d < 32 { dig.push(1.0f); d = d + 1; }
+    var start = Vec<Int> { data: [], len: 0 };
+    var s = 0;
+    while s < 19 { start.push(0); s = s + 1; }
+    return Rules { names: names, dig: dig, recipes: Vec<Recipe> { data: [], len: 0 }, missions: Vec<Mission> { data: [], len: 0 }, start: start };
+}
+
+fn rules_block_names() -> Vec<String> {
+    var n = Vec<String> { data: [], len: 0 };
+    var id = 1;
+    while id <= 10 {
+        n.push(voxel_block_name(id));
+        id = id + 1;
+    }
+    return n;
+}
+
+// The cost keys of a recipe, in the order of `Recipe.cost`.
+fn rules_resources() -> Vec<String> {
+    var r = Vec<String> { data: [], len: 0 };
+    r.push("stone"); r.push("brassite"); r.push("resonite"); r.push("chimeite");
+    return r;
+}
+
+fn rules_words(a: &Vec<String>, from: Int) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    var i = from;
+    while i < a.length() {
+        out.push(a.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// Reads the text of a rules file. `ok` says whether it was good; `errors` lists everything wrong with it, each with where.
+fn rules_parse(text: String) -> RulesResult {
+    var r = ContentReader::new();
+    var rules = rules_blank();
+    let item_keys = rules_item_keys();
+    let all_items = rules_words(&item_keys, 1);
+    match json_parse(text) {
+        Ok { value: doc } => {
+            var top = Vec<String> { data: [], len: 0 };
+            top.push("_help"); top.push("start"); top.push("names"); top.push("dig_seconds"); top.push("recipes"); top.push("missions");
+            r.check_keys(&doc, "", &top);
+            // the pockets at the start
+            let start = r.object(&doc, "", "start");
+            r.check_keys(&start, "start", &all_items);
+            var k = 1;
+            while k < item_keys.length() {
+                if json_has(&start, item_keys.get(k)) {
+                    var n = r.int(&start, "start", item_keys.get(k), 0);
+                    if n < 0 { r.problem("start.{item_keys.get(k)}", "cannot be less than 0"); n = 0; }
+                    rules.start.set(k, n);
+                }
+                k = k + 1;
+            }
+            // what the machines are called
+            let names = r.object(&doc, "", "names");
+            r.check_keys(&names, "names", &rules_words(&item_keys, 7));
+            var nk = 7;
+            while nk < item_keys.length() {
+                let given = r.str(&names, "names", item_keys.get(nk), item_keys.get(nk));
+                if given.length() == 0 { r.problem("names.{item_keys.get(nk)}", "a name cannot be empty"); } else { rules.names.set(nk, given); }
+                nk = nk + 1;
+            }
+            // how long each block takes to dig
+            let dig = r.object(&doc, "", "dig_seconds");
+            let blocks = rules_block_names();
+            var dig_known = Vec<String> { data: [], len: 0 };
+            dig_known.push("default");
+            var bi = 0;
+            while bi < blocks.length() { dig_known.push(blocks.get(bi)); bi = bi + 1; }
+            r.check_keys(&dig, "dig_seconds", &dig_known);
+            let fallback = r.num(&dig, "dig_seconds", "default", 1.0f);
+            var di = 0;
+            while di < rules.dig.length() { rules.dig.set(di, fallback); di = di + 1; }
+            var bj = 0;
+            while bj < blocks.length() {
+                if json_has(&dig, blocks.get(bj)) {
+                    var secs = r.num(&dig, "dig_seconds", blocks.get(bj), fallback);
+                    if secs <= 0.0f { r.problem("dig_seconds.{blocks.get(bj)}", "must be more than 0"); secs = fallback; }
+                    rules.dig.set(bj + 1, secs);
+                }
+                bj = bj + 1;
+            }
+            // the recipes
+            if !json_has(&doc, "recipes") { r.problem("", "recipes: missing (a list of what can be made)"); }
+            let recipes = r.list(&doc, "", "recipes");
+            var rk = Vec<String> { data: [], len: 0 };
+            rk.push("makes"); rk.push("count"); rk.push("cost");
+            var ri = 0;
+            while ri < json_len(&recipes) {
+                match json_at(&recipes, ri) {
+                    Some { value: entry } => {
+                        let path = "recipes[{ri}]";
+                        if content_kind(&entry) != 4 {
+                            r.problem(path, "expected an object");
+                        } else {
+                            r.check_keys(&entry, path, &rk);
+                            var makes = -1;
+                            if !json_has(&entry, "makes") {
+                                r.problem(path, "makes: missing");
+                            } else {
+                                let word = r.str(&entry, path, "makes", "");
+                                if r.check_word("{path}.makes", word, &all_items) { makes = rules_item_index(word); }
+                            }
+                            var count = r.int(&entry, path, "count", 1);
+                            if count < 1 { r.problem("{path}.count", "must be at least 1"); count = 1; }
+                            let cost_obj = r.object(&entry, path, "cost");
+                            r.check_keys(&cost_obj, "{path}.cost", &rules_resources());
+                            var cost = Vec<Int> { data: [], len: 0 };
+                            let resources = rules_resources();
+                            var ci = 0;
+                            while ci < resources.length() {
+                                var c = r.int(&cost_obj, "{path}.cost", resources.get(ci), 0);
+                                if c < 0 { r.problem("{path}.cost.{resources.get(ci)}", "cannot be less than 0"); c = 0; }
+                                cost.push(c);
+                                ci = ci + 1;
+                            }
+                            if makes >= 0 { rules.recipes.push(Recipe { makes: makes, count: count, cost: cost }); }
+                        }
+                    }
+                    None => {}
+                }
+                ri = ri + 1;
+            }
+            // the missions
+            if !json_has(&doc, "missions") { r.problem("", "missions: missing (a list of what the player is asked for)"); }
+            let missions = r.list(&doc, "", "missions");
+            var mk = Vec<String> { data: [], len: 0 };
+            mk.push("title"); mk.push("stat"); mk.push("need"); mk.push("kind"); mk.push("reward");
+            let stats = rules_stats();
+            var mi = 0;
+            while mi < json_len(&missions) {
+                match json_at(&missions, mi) {
+                    Some { value: entry } => {
+                        let path = "missions[{mi}]";
+                        if content_kind(&entry) != 4 {
+                            r.problem(path, "expected an object");
+                        } else {
+                            r.check_keys(&entry, path, &mk);
+                            let title = r.str(&entry, path, "title", "");
+                            if title.length() == 0 { r.problem(path, "title: missing"); }
+                            let stat = r.str(&entry, path, "stat", "");
+                            var stat_ok = false;
+                            if !json_has(&entry, "stat") { r.problem(path, "stat: missing"); } else { stat_ok = r.check_word("{path}.stat", stat, &stats); }
+                            var need = r.int(&entry, path, "need", 1);
+                            if need < 1 { r.problem("{path}.need", "must be at least 1"); need = 1; }
+                            var kind = 0;
+                            if stat == "built" {
+                                if !json_has(&entry, "kind") {
+                                    r.problem(path, "kind: missing (the machine to build)");
+                                } else {
+                                    let kind_name = r.str(&entry, path, "kind", "");
+                                    if r.check_word("{path}.kind", kind_name, &rules_machine_names()) { kind = rules_machine_kind(kind_name); }
+                                }
+                            }
+                            var reward = Vec<Int> { data: [], len: 0 };
+                            var rwi = 0;
+                            while rwi < 19 { reward.push(0); rwi = rwi + 1; }
+                            let reward_obj = r.object(&entry, path, "reward");
+                            r.check_keys(&reward_obj, "{path}.reward", &all_items);
+                            var rj = 1;
+                            while rj < item_keys.length() {
+                                if json_has(&reward_obj, item_keys.get(rj)) {
+                                    var amount = r.int(&reward_obj, "{path}.reward", item_keys.get(rj), 0);
+                                    if amount < 0 { r.problem("{path}.reward.{item_keys.get(rj)}", "cannot be less than 0"); amount = 0; }
+                                    reward.set(rj, amount);
+                                }
+                                rj = rj + 1;
+                            }
+                            if title.length() > 0 && stat_ok { rules.missions.push(Mission { title: title, stat: stat, need: need, kind: kind, reward: reward }); }
+                        }
+                    }
+                    None => {}
+                }
+                mi = mi + 1;
+            }
+            if json_has(&doc, "recipes") && rules.recipes.length() == 0 && r.ok() { r.problem("recipes", "there are no recipes"); }
+            if json_has(&doc, "missions") && rules.missions.length() == 0 && r.ok() { r.problem("missions", "there are no missions"); }
+        }
+        Err { error } => { r.problem("", "not valid JSON: {error}"); }
+    }
+    return RulesResult { ok: r.ok(), rules: rules, errors: r.errors };
+}
+
+// ---- the rules in use ----
+
+static FOUNDRY_RULES: Vec<Rules> = Vec<Rules> { data: [], len: 0 };
+
+fn rules_install(r: Rules) {
+    if FOUNDRY_RULES.length() == 0 { FOUNDRY_RULES.push(r); } else { FOUNDRY_RULES.set(0, r); }
+}
+
+fn rules_now() -> Rules {
+    return FOUNDRY_RULES.get(0);
+}
+
+fn rules_path() -> String {
+    let given = EnvH::getenv("HF_CONTENT");
+    if given != null { return given; }
+    return "assets/content.json";
+}
+
+// What the item with this number is called.
+fn item_name(id: Int) -> String {
+    let r = rules_now();
+    if id >= 1 && id < r.names.length() && r.names.get(id).length() > 0 { return r.names.get(id); }
+    return "area";
+}
+
+// Seconds to dig a block with bare hands.
+fn dig_time(id: Int) -> Float {
+    let r = rules_now();
+    if id >= 1 && id < r.dig.length() { return r.dig.get(id); }
+    return r.dig.get(0);
+}
+
+fn starting_inventory() -> Vec<Int> {
+    let r = rules_now();
+    var inv = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < 19 {
+        if i < r.start.length() { inv.push(r.start.get(i)); } else { inv.push(0); }
+        i = i + 1;
+    }
+    return inv;
+}
+
+// How many recipes there are, what recipe r makes (an item number) and how many, and what it costs (material 0 stone, 1 brassite, 2 resonite, 3 chimeite).
+fn recipe_total() -> Int { return rules_now().recipes.length(); }
+
+fn recipe_makes(r: Int) -> Int { return rules_now().recipes.get(r).makes; }
+
+fn recipe_count(r: Int) -> Int { return rules_now().recipes.get(r).count; }
+
+fn recipe_cost(r: Int, material: Int) -> Int { return rules_now().recipes.get(r).cost.get(material); }
+
+fn mission_count() -> Int { return rules_now().missions.length(); }
+
+fn mission_title(i: Int) -> String {
+    let r = rules_now();
+    if i >= 0 && i < r.missions.length() { return r.missions.get(i).title; }
+    return "All missions done";
+}
+
+fn mission_need(i: Int) -> Int {
+    let r = rules_now();
+    if i >= 0 && i < r.missions.length() { return r.missions.get(i).need; }
+    return 1;
+}
+
+fn mission_stat(i: Int) -> String {
+    let r = rules_now();
+    if i >= 0 && i < r.missions.length() { return r.missions.get(i).stat; }
+    return "";
+}
+
+fn mission_kind(i: Int) -> Int {
+    let r = rules_now();
+    if i >= 0 && i < r.missions.length() { return r.missions.get(i).kind; }
+    return 0;
+}
+
+// Gives the reward of mission i to the pockets and says what it was ("+2 brassite, +2 resonite, +6 stone": the ores first, then the rest).
+fn mission_reward(inv: &mut Vec<Int>, i: Int) -> String {
+    let r = rules_now();
+    if i < 0 || i >= r.missions.length() { return ""; }
+    let reward = r.missions.get(i).reward;
+    var order = Vec<Int> { data: [], len: 0 };
+    order.push(4); order.push(5); order.push(6); order.push(3);
+    var rest = 1;
+    while rest <= 14 {
+        if rest != 3 && rest != 4 && rest != 5 && rest != 6 { order.push(rest); }
+        rest = rest + 1;
+    }
+    var text = "";
+    var o = 0;
+    while o < order.length() {
+        let item = order.get(o);
+        if item < reward.length() && reward.get(item) > 0 {
+            inv.set(item, inv.get(item) + reward.get(item));
+            if text.length() > 0 { text = text + ", "; }
+            text = text + "+{reward.get(item)} {item_name(item)}";
+        }
+        o = o + 1;
+    }
+    return text;
+}
+
+// ---- a check of the rules file (HF_SELFTEST=1) ----
+
+fn rules_problem_with(errors: &Vec<String>, part: String) -> Bool {
+    var i = 0;
+    while i < errors.length() {
+        if str_index_of_from(errors.get(i), part, 0) >= 0 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// The rules as they were written in code before they moved to the file must still be what the file says, and a file with mistakes must be refused with where each one is.
+fn rules_selftest() {
+    var bad = "";
+    let r = rules_now();
+    // items, digging, the start
+    if item_name(3) != "stone" || item_name(6) != "chimeite" || item_name(7) != "belt" || item_name(8) != "source" || item_name(12) != "seq" || item_name(13) != "midi" || item_name(14) != "area" { bad = bad + " item names;"; }
+    if dig_time(1) != 0.25f || dig_time(3) != 0.5f || dig_time(4) != 1.0f || dig_time(9) != 0.6f || dig_time(10) != 0.15f || dig_time(7) != 0.25f { bad = bad + " dig times;"; }
+    let inv = starting_inventory();
+    if inv.length() != 19 || inv.get(2) != 12 || inv.get(3) != 20 || inv.get(4) != 0 { bad = bad + " the start;"; }
+    // the recipes: what makes, how many, what they cost (stone, brassite, resonite, chimeite)
+    if recipe_total() != 7 { bad = bad + " recipe count {recipe_total()};"; }
+    var cost_ok = true;
+    let expect_cost = [2, 0, 0, 0,  3, 1, 0, 0,  3, 0, 1, 0,  3, 0, 0, 1,  3, 2, 2, 2,  4, 2, 2, 0,  4, 0, 3, 3];
+    var rc = 0;
+    while rc < 7 && rc < recipe_total() {
+        if recipe_makes(rc) != 7 + rc { cost_ok = false; }
+        var want_count = 1;
+        if rc == 0 { want_count = 4; }
+        if recipe_count(rc) != want_count { cost_ok = false; }
+        var mat = 0;
+        while mat < 4 {
+            if recipe_cost(rc, mat) != expect_cost[rc * 4 + mat] { cost_ok = false; }
+            mat = mat + 1;
+        }
+        rc = rc + 1;
+    }
+    if !cost_ok { bad = bad + " recipes;"; }
+    // the missions
+    if mission_count() != 10 { bad = bad + " mission count;"; }
+    let titles = ["First sound", "A tune: 3 pluck notes", "Chimes: 6 bell notes", "Pluck+bell together x3", "2 players in one area", "Scale: 8 notes in all", "10 machines+areas", "Synth: 5 synth notes", "Build a sequencer", "Build a MIDI player"];
+    let needs = [1, 3, 6, 3, 2, 8, 10, 5, 1, 1];
+    var mission_ok = true;
+    var mi = 0;
+    while mi < 10 && mi < mission_count() {
+        if mission_title(mi) != titles[mi] || mission_need(mi) != needs[mi] { mission_ok = false; }
+        mi = mi + 1;
+    }
+    if !mission_ok { bad = bad + " missions;"; }
+    if mission_stat(8) != "built" || mission_kind(8) != 6 || mission_kind(9) != 7 || mission_stat(0) != "hits" { bad = bad + " mission stats;"; }
+    var pockets = starting_inventory();
+    let prize0 = mission_reward(&mut pockets, 0);
+    let prize1 = mission_reward(&mut pockets, 1);
+    let prize2 = mission_reward(&mut pockets, 2);
+    if prize0 != "+2 brassite, +2 resonite, +6 stone" || prize1 != "+2 resonite, +2 chimeite, +6 stone" || prize2 != "+2 brassite, +3 chimeite, +6 stone" { bad = bad + " reward text ({prize0} / {prize1} / {prize2});"; }
+    if pockets.get(3) != 38 || pockets.get(4) != 4 || pockets.get(5) != 4 || pockets.get(6) != 5 { bad = bad + " rewards given;"; }
+    if mission_title(10) != "All missions done" { bad = bad + " after the last mission;"; }
+
+    // mistakes in a file
+    match fs_read_file(rules_path()) {
+        Ok { value: good } => {
+            let again = rules_parse(good);
+            if !again.ok || again.errors.length() != 0 { bad = bad + " the shipped file has problems;"; }
+            let broken = rules_parse("\{ \"recipes\": [");
+            if broken.ok || !rules_problem_with(&broken.errors, "not valid JSON") { bad = bad + " broken json;"; }
+            let wrong_type = rules_parse(str_replace(good, "\"count\": 4", "\"count\": \"four\""));
+            if wrong_type.ok || !rules_problem_with(&wrong_type.errors, "recipes[0].count: expected a number, found text") { bad = bad + " wrong type ({wrong_type.errors.length()});"; }
+            let fraction = rules_parse(str_replace(good, "\"need\": 3,  \"reward\"", "\"need\": 3.5,  \"reward\""));
+            if fraction.ok || !rules_problem_with(&fraction.errors, "need: expected a whole number") { bad = bad + " fraction;"; }
+            let typo_stat = rules_parse(str_replace(good, "\"stat\": \"hits\"", "\"stat\": \"hitz\""));
+            if typo_stat.ok || !rules_problem_with(&typo_stat.errors, "missions[0].stat: 'hitz' is not known (did you mean 'hits'?)") { bad = bad + " unknown stat;"; }
+            let typo_key = rules_parse(str_replace(good, "\"need\": 3,  \"reward\"", "\"neeed\": 3,  \"reward\""));
+            if typo_key.ok || !rules_problem_with(&typo_key.errors, "unknown setting 'neeed' (did you mean 'need'?)") { bad = bad + " unknown key;"; }
+            let bad_item = rules_parse(str_replace(good, "\"makes\": \"pluck\"", "\"makes\": \"plunk\""));
+            if bad_item.ok || !rules_problem_with(&bad_item.errors, "recipes[2].makes: 'plunk' is not known (did you mean 'pluck'?)") { bad = bad + " unknown item;"; }
+            let negative = rules_parse(str_replace(good, "\"stone\": 2 }", "\"stone\": -2 }"));
+            if negative.ok || !rules_problem_with(&negative.errors, "recipes[0].cost.stone: cannot be less than 0") { bad = bad + " negative cost;"; }
+            let no_recipes = rules_parse("\{ \"missions\": [\{ \"title\": \"x\", \"stat\": \"hits\" \}] \}");
+            if no_recipes.ok || !rules_problem_with(&no_recipes.errors, "recipes: missing") { bad = bad + " no recipes;"; }
+            let no_kind = rules_parse(str_replace(good, "\"kind\": \"sequencer\", ", ""));
+            if no_kind.ok || !rules_problem_with(&no_kind.errors, "missions[8]: kind: missing") { bad = bad + " built without a kind;"; }
+            let two = rules_parse(str_replace(str_replace(good, "\"count\": 4", "\"count\": \"four\""), "\"stat\": \"hits\"", "\"stat\": \"hitz\""));
+            if two.errors.length() < 2 { bad = bad + " both problems reported;"; }
+        }
+        Err { error } => { bad = bad + " cannot read the file;"; }
+    }
+    if bad.length() == 0 { print("rules selftest: ok"); } else { print("rules selftest: FAILED:{bad}"); }
+}

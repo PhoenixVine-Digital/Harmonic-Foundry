@@ -1,0 +1,32 @@
+{
+  "_help": "The rules of Harmonic Foundry. Change a number or a name and save: a game started from the source (or with ENGINE_WATCH=1) reads this file again by itself and says if something is wrong. Items: grass dirt stone brassite resonite chimeite belt source pluck bell synth seq midi area.",
+
+  "start": { "dirt": 12, "stone": 20 },
+
+  "names": { "belt": "belt", "source": "source", "pluck": "pluck", "bell": "bell", "synth": "synth", "seq": "seq", "midi": "midi", "area": "area" },
+
+  "dig_seconds": { "default": 1.0, "grass": 0.25, "dirt": 0.25, "stone": 0.5, "sand": 0.25, "snow": 0.25, "wood": 0.6, "leaves": 0.15 },
+
+  "recipes": [
+    { "makes": "belt",   "count": 4, "cost": { "stone": 2 } },
+    { "makes": "source", "cost": { "stone": 3, "brassite": 1 } },
+    { "makes": "pluck",  "cost": { "stone": 3, "resonite": 1 } },
+    { "makes": "bell",   "cost": { "stone": 3, "chimeite": 1 } },
+    { "makes": "synth",  "cost": { "stone": 3, "brassite": 2, "resonite": 2, "chimeite": 2 } },
+    { "makes": "seq",    "cost": { "stone": 4, "brassite": 2, "resonite": 2 } },
+    { "makes": "midi",   "cost": { "stone": 4, "resonite": 3, "chimeite": 3 } }
+  ],
+
+  "missions": [
+    { "title": "First sound",             "stat": "hits",                "need": 1,  "reward": { "stone": 6, "brassite": 2, "resonite": 2 } },
+    { "title": "A tune: 3 pluck notes",   "stat": "pluck_notes",         "need": 3,  "reward": { "stone": 6, "resonite": 2, "chimeite": 2 } },
+    { "title": "Chimes: 6 bell notes",    "stat": "bell_notes",          "need": 6,  "reward": { "stone": 6, "brassite": 2, "chimeite": 3 } },
+    { "title": "Pluck+bell together x3",  "stat": "chords",              "need": 3,  "reward": { "stone": 6, "brassite": 2, "resonite": 2 } },
+    { "title": "2 players in one area",   "stat": "instruments_in_area", "need": 2,  "reward": { "stone": 6, "resonite": 2, "chimeite": 2 } },
+    { "title": "Scale: 8 notes in all",   "stat": "notes_all",           "need": 8,  "reward": { "stone": 6, "brassite": 2, "chimeite": 3 } },
+    { "title": "10 machines+areas",       "stat": "things",              "need": 10, "reward": { "stone": 6, "brassite": 2, "resonite": 2 } },
+    { "title": "Synth: 5 synth notes",    "stat": "synth_notes",         "need": 5,  "reward": { "stone": 6, "resonite": 2, "chimeite": 2 } },
+    { "title": "Build a sequencer",       "stat": "built", "kind": "sequencer", "need": 1, "reward": { "stone": 6, "brassite": 2, "chimeite": 3 } },
+    { "title": "Build a MIDI player",     "stat": "built", "kind": "midi player", "need": 1, "reward": { "stone": 6, "brassite": 2, "resonite": 2 } }
+  ]
+}
