@@ -611,7 +611,7 @@ fn rules_string_keys() -> Vec<String> {
     k.push("help.kbd.9"); k.push("help.kbd.10"); k.push("help.kbd.11"); k.push("help.kbd.12");
     k.push("panel.mission"); k.push("mission.all_done"); k.push("panel.pockets"); k.push("panel.everything");
     k.push("everything.hint"); k.push("panel.instruments"); k.push("status.instrument_saved"); k.push("status.area_corner");
-    k.push("status.area_removed"); k.push("seq.new"); k.push("seq.editing"); k.push("status.rules_again");
+    k.push("status.area_removed"); k.push("seq.new"); k.push("seq.editing"); k.push("status.rules_again"); k.push("status.rules_saved");
     k.push("loading.pending"); k.push("status.loaded"); k.push("status.rules_problems"); k.push("label.faces");
     k.push("mission.of"); k.push("status.mission_done"); k.push("status.mined"); k.push("status.area_made");
     return k;

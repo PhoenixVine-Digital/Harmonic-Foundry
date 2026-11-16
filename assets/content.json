@@ -150,6 +150,7 @@
     "seq.new": "new sequencers play:",
     "seq.editing": "editing the sequencer (E)",
     "status.rules_again": "the rules were read again",
+    "status.rules_saved": "the rules were saved",
     "loading.pending": "{0} sounds and models on their way",
     "status.loaded": "loaded {0}",
     "status.rules_problems": "{0}: {1} problems, the old rules stay",

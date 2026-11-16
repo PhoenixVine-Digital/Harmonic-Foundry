@@ -1276,6 +1276,33 @@ fn rules_load_or_stop() {
     }
 }
 
+// A change to the rules editor from the environment, for tests ("recipes/0/count=6": a number put at a path); true when it was made.
+fn rules_editor_hook(ed: &mut JsonEditor, spec: String) -> Bool {
+    let parts = str_split(spec, "=");
+    if parts.length() != 2 { return false; }
+    match str_parse_double(parts.get(1)) {
+        Some { value: number } => {
+            ed.editing = false;
+            return jed_set(ed, parts.get(0), json_num(number));
+        }
+        None => { return false; }
+    }
+}
+
+// Puts new rules in use. When the instruments in them are not the ones that were, their notes are made again (the player's own changes from the instrument editor stay on top).
+fn rules_swap_in(new_rules: Rules, bank: &mut SoundBank, mixer: &mut Mixer, ids: &mut Vec<Int>) {
+    let instruments_changed = new_rules.instruments_text != rules_now().instruments_text;
+    rules_install(new_rules);
+    if instruments_changed {
+        let fresh = patches_load(&rules_now().instruments, instruments_file(), "harmonic-foundry");
+        var v = 0;
+        while v < fresh.length() && v < bank.voices.length() { bank.voices.set(v, patch_copy(&fresh.get(v))); v = v + 1; }
+        bank.clear_cache();
+        render_instruments(bank, mixer, ids);
+        print("rules: instruments made again");
+    }
+}
+
 fn game_main() {
     // (a test of the crash report: HF_CRASH_TEST=anything stops the game with an error at once)
     if EnvH::getenv("HF_CRASH_TEST") != null { let boom = JIntegerH::parseInt(EnvH::getenv("HF_CRASH_TEST")); }
@@ -1350,6 +1377,8 @@ fn game_main() {
     eng.actions.bind_key(act_help, 72);
     let act_instruments = eng.actions.add("instrument_editor");
     eng.actions.bind_key(act_instruments, 291);
+    let act_rules_editor = eng.actions.add("rules_editor");
+    eng.actions.bind_key(act_rules_editor, 294);
     let act_stage_editor = eng.actions.add("thing_editor");
     eng.actions.bind_key(act_stage_editor, 293);
     let act_inspect = eng.actions.add("inspect");
@@ -1648,6 +1677,11 @@ fn game_main() {
     var show_items = EnvH::getenv("HF_ITEMS") != null;
     var show_instruments = EnvH::getenv("HF_EDITOR") != null;
     var show_stage_editor = EnvH::getenv("HF_STAGE") != null;
+    // the rules editor (F5): the rules file as a tree to change in the game; `rules_written` is the text it last wrote (so that the watcher does not read it back as news)
+    var show_rules_editor = EnvH::getenv("HF_RULES") != null;
+    var rules_editor = JsonEditor::new(json_object());
+    var rules_editor_ready = false;
+    var rules_written = "";
     var zones_stale = false;
     var inspector = StageInspector::new();
     inspector.snap = 1.0f;
@@ -1770,24 +1804,16 @@ fn game_main() {
         eng.dev_line("player {dev_ms(player.x)} {dev_ms(player.y)} {dev_ms(player.z)}");
         eng.dev_line("machines {machines.length()}  pieces {world.piece_count()}");
         eng.dev_line(build_info_text(&build));
-        if eng.assets.reloaded(content_handle) {
+        if eng.assets.reloaded(content_handle) && eng.assets.text(content_handle) != rules_written {
             let again = rules_parse(eng.assets.text(content_handle));
             if again.ok {
-                let instruments_changed = again.rules.instruments_text != rules_now().instruments_text;
-                rules_install(again.rules);
-                if instruments_changed {
-                    // new instruments: their notes are made again (the player's own changes from the instrument editor stay on top)
-                    let fresh = patches_load(&rules_now().instruments, instruments_file(), "harmonic-foundry");
-                    var vi2 = 0;
-                    while vi2 < fresh.length() && vi2 < bank.voices.length() { bank.voices.set(vi2, patch_copy(&fresh.get(vi2))); vi2 = vi2 + 1; }
-                    bank.clear_cache();
-                    render_instruments(&mut bank, &mut eng.mixer, &mut ids);
-                    print("rules: instruments made again");
-                }
+                rules_swap_in(again.rules, &mut bank, &mut eng.mixer, &mut ids);
                 content_problems = Vec<String> { data: [], len: 0 };
                 status = ui_text("status.rules_again");
                 eng.console_print("{rules_path()}: read again");
                 print("rules: read again");
+                // (the file was changed from outside: the rules editor starts from it again)
+                rules_editor_ready = false;
             } else {
                 content_problems = again.errors;
                 status = ui_text2("status.rules_problems", rules_path(), "{content_problems.length()}");
@@ -1892,6 +1918,7 @@ fn game_main() {
         if eng.actions.pressed(act_items) { show_items = !show_items; }
         if eng.actions.pressed(act_instruments) { show_instruments = !show_instruments; }
         if eng.actions.pressed(act_stage_editor) { show_stage_editor = !show_stage_editor; }
+        if eng.actions.pressed(act_rules_editor) { show_rules_editor = !show_rules_editor; }
         if eng.key_pressed(67) {
             if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
             slot = 15;
@@ -2337,6 +2364,62 @@ fn game_main() {
             let tree_ev = stage_inspector(&mut eng.ui, vw - 560.0f, 12.0f, 320.0f, 250.0f, 310.0f, &mut machines.stage, &mut inspector);
             if tree_ev.structure { machines.refresh(); }
             if tree_ev.changed { dirty = true; zones_stale = true; }
+        }
+        // the rules editor (F5): the rules file as a tree. A change is checked as the game reads it; a good one is written to the file and used at once, a bad one is kept in the
+        // editor with the problems listed (the file and the game keep the last good rules)
+        if show_rules_editor {
+            if !rules_editor_ready {
+                match fs_read_file(rules_path()) {
+                    Ok { value: file_text } => {
+                        match json_parse(file_text) {
+                            Ok { value: doc } => {
+                                rules_editor = JsonEditor::new(doc);
+                                rules_editor_ready = true;
+                                // (for a picture: HF_RULES_SELECT=recipes/1/cost/stone opens the parts on the way to it and selects it)
+                                if EnvH::getenv("HF_RULES_SELECT") != null {
+                                    let want = EnvH::getenv("HF_RULES_SELECT");
+                                    let wanted_parts = str_split(want, "/");
+                                    var trail = "";
+                                    var wp = 0;
+                                    while wp < wanted_parts.length() {
+                                        if trail.length() > 0 { trail = trail + "/"; }
+                                        trail = trail + wanted_parts.get(wp);
+                                        if wp < wanted_parts.length() - 1 { rules_editor.open_path(trail); }
+                                        wp = wp + 1;
+                                    }
+                                    rules_editor.selected = want;
+                                }
+                            }
+                            Err { error } => { status = "{rules_path()}: {error}"; }
+                        }
+                    }
+                    Err { error } => { status = "cannot read {rules_path()}: {error}"; }
+                }
+            }
+            var hook_changed = false;
+            if rules_editor_ready && eng.frame == 30 && EnvH::getenv("HF_RULES_SET") != null { hook_changed = rules_editor_hook(&mut rules_editor, EnvH::getenv("HF_RULES_SET")); }
+            if rules_editor_ready && eng.frame == 60 && EnvH::getenv("HF_RULES_SET2") != null { hook_changed = rules_editor_hook(&mut rules_editor, EnvH::getenv("HF_RULES_SET2")); }
+            let panel_changed = rules_editor_ready && json_editor_panels(&mut eng.ui, vw - 622.0f, 12.0f, 380.0f, 300.0f, 270.0f, &mut rules_editor);
+            if panel_changed || hook_changed {
+                let new_text = json_pretty_compact(&rules_editor.doc, 2, 110) + "\n";
+                let checked = rules_parse(new_text);
+                if checked.ok {
+                    match fs_write_file(rules_path(), new_text) {
+                        Ok { value: wrote } => {
+                            rules_written = new_text;
+                            rules_swap_in(checked.rules, &mut bank, &mut eng.mixer, &mut ids);
+                            rules_editor.errors = Vec<String> { data: [], len: 0 };
+                            content_problems = Vec<String> { data: [], len: 0 };
+                            status = ui_text("status.rules_saved");
+                            print("rules: saved");
+                        }
+                        Err { error } => { rules_editor.errors = Vec<String> { data: [], len: 0 }; rules_editor.errors.push("cannot write {rules_path()}: {error}"); }
+                    }
+                } else {
+                    rules_editor.errors = checked.errors;
+                    print("rules editor: not saved, {checked.errors.length()} problems: {checked.errors.get(0)}");
+                }
+            }
         }
         // (the menu and the question go over everything)
         let pop_ev = stage_inspector_popups(&mut eng.ui, &mut machines.stage, &mut inspector);
