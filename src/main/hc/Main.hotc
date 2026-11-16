@@ -246,6 +246,8 @@ struct MachineCols {
     fx: Vec<Int>,
     fz: Vec<Int>,
     step: Vec<Int>,
+    steps: Vec<Int>,
+    // 16 numbers for each machine: the steps of a sequencer's pattern (only the first `steps` of them are played)
     pat: Vec<Int>,
 }
 
@@ -521,6 +523,14 @@ fn machines_selftest() {
     if m.find(7, 2, 5) != 2 || m.find(9, 9, 9) != 0 - 1 { bad = bad + " find;"; }
     if m.kind_at(0) != 1 || m.note_at(0) != 3 || m.period_at(0) != 2 || m.dir_at(1) != 1 || m.x_at(3) != 8 || m.y_at(3) != 2 { bad = bad + " reading back;"; }
     if m.pat_at(2, 0) != 0 || m.pat_at(2, 1) != 0 - 1 { bad = bad + " a new sequencer's pattern;"; }
+    if m.steps_at(2) != 8 { bad = bad + " a sequencer has 8 steps to start with;"; }
+    m.set_steps(2, 16);
+    m.set_pat(2, 12, 6);
+    let cols16 = m.snapshot();
+    if m.steps_at(2) != 16 || m.pat_at(2, 12) != 6 || cols16.steps.get(2) != 16 || cols16.pat.get(2 * 16 + 12) != 6 || cols16.pat.get(1 * 16 + 12) != 0 - 1 { bad = bad + " sixteen steps;"; }
+    m.set_steps(2, 99);
+    if m.steps_at(2) != 16 { bad = bad + " steps are kept to 16;"; }
+    m.set_steps(2, 8);
     m.set_pat(2, 3, 5);
     m.set_dir(1, 3);
     if m.pat_at(2, 3) != 5 || m.dir_at(1) != 3 { bad = bad + " changing;"; }
@@ -615,7 +625,17 @@ impl Machines {
     fn fz_at(&self, i: Int) -> Int { return self.geti(i, "fz", self.z_at(i)); }
     fn step_at(&self, i: Int) -> Int { return self.geti(i, "step", 0); }
 
-    // Step `k` (0 to 7) of the sequencer pattern of machine `i`: a note number, or -1 for a rest.
+    // How many steps the sequencer's pattern has (4, 8 or 16; 8 for a machine that never said).
+    fn steps_at(&self, i: Int) -> Int { return self.geti(i, "steps", 8); }
+
+    fn set_steps(&mut self, i: Int, n: Int) {
+        var v = n;
+        if v < 1 { v = 1; }
+        if v > 16 { v = 16; }
+        self.stage.set_int(self.ids.get(i), "steps", v);
+    }
+
+    // Step `k` (0 to 15) of the sequencer pattern of machine `i`: a note number, or -1 for a rest.
     fn pat_at(&self, i: Int, k: Int) -> Int { return self.geti(i, "p{k}", -1); }
 
     fn set_pat(&mut self, i: Int, k: Int, note: Int) {
@@ -649,8 +669,9 @@ impl Machines {
         self.stage.set_int(id, "fx", x);
         self.stage.set_int(id, "fz", z);
         self.stage.set_int(id, "step", 0);
+        self.stage.set_int(id, "steps", 8);
         var k = 0;
-        while k < 8 {
+        while k < 16 {
             if k == 0 { self.stage.set_int(id, "p{k}", note); } else { self.stage.set_int(id, "p{k}", -1); }
             k = k + 1;
         }
@@ -721,15 +742,15 @@ impl Machines {
             kind: Vec<Int> { data: [], len: 0 }, x: Vec<Int> { data: [], len: 0 }, y: Vec<Int> { data: [], len: 0 }, z: Vec<Int> { data: [], len: 0 },
             dir: Vec<Int> { data: [], len: 0 }, note: Vec<Int> { data: [], len: 0 }, period: Vec<Int> { data: [], len: 0 }, count: Vec<Int> { data: [], len: 0 },
             item: Vec<Int> { data: [], len: 0 }, fx: Vec<Int> { data: [], len: 0 }, fz: Vec<Int> { data: [], len: 0 }, step: Vec<Int> { data: [], len: 0 },
-            pat: Vec<Int> { data: [], len: 0 },
+            steps: Vec<Int> { data: [], len: 0 }, pat: Vec<Int> { data: [], len: 0 },
         };
         var i = 0;
         while i < self.ids.length() {
             cols.kind.push(self.kind_at(i)); cols.x.push(self.x_at(i)); cols.y.push(self.y_at(i)); cols.z.push(self.z_at(i));
             cols.dir.push(self.dir_at(i)); cols.note.push(self.note_at(i)); cols.period.push(self.period_at(i)); cols.count.push(self.count_at(i));
-            cols.item.push(self.item_at(i)); cols.fx.push(self.fx_at(i)); cols.fz.push(self.fz_at(i)); cols.step.push(self.step_at(i));
+            cols.item.push(self.item_at(i)); cols.fx.push(self.fx_at(i)); cols.fz.push(self.fz_at(i)); cols.step.push(self.step_at(i)); cols.steps.push(self.steps_at(i));
             var k = 0;
-            while k < 8 {
+            while k < 16 {
                 cols.pat.push(self.pat_at(i, k));
                 k = k + 1;
             }
@@ -808,9 +829,11 @@ impl Machines {
                     // a sequencer puts out the next note of its pattern (a rest puts out none)
                     var out_note = cols.note.get(i);
                     if cols.kind.get(i) == 6 {
-                        let st = cols.step.get(i);
-                        out_note = cols.pat.get(i * 8 + st);
-                        cols.step.set(i, (st + 1) % 8);
+                        var length = cols.steps.get(i);
+                        if length < 1 { length = 8; }
+                        let st = cols.step.get(i) % length;
+                        out_note = cols.pat.get(i * 16 + st);
+                        cols.step.set(i, (st + 1) % length);
                     }
                     let t = cols.find(cols.x.get(i) + dir_dx(cols.dir.get(i)), cols.y.get(i), cols.z.get(i) + dir_dz(cols.dir.get(i)));
                     if out_note < 0 {
@@ -1071,13 +1094,15 @@ fn draw_machines(eng: &Engine, m: &Machines, phase: Float, position: Long, rate:
         if k == 6 {
             draw_box(eng, x, y + 0.25f, z, 0.44f, 0.25f, 0.44f, &Vec3 { x: 0.22f + flash * 0.5f, y: 0.42f + flash * 0.3f, z: 0.44f });
             var sk = 0;
-            while sk < 8 {
+            let seq_steps = m.steps_at(i);
+            let seq_gap = 0.8f / (seq_steps as Float);
+            while sk < seq_steps {
                 let pv = m.pat_at(i, sk);
                 var lift = 0.0f;
-                if sk == (m.step_at(i) + 7) % 8 { lift = 0.08f; }
+                if sk == (m.step_at(i) + seq_steps - 1) % seq_steps { lift = 0.08f; }
                 var tint = Vec3 { x: 0.4f, y: 0.4f, z: 0.46f };
                 if pv >= 0 { tint = note_tint(pv); }
-                draw_box(eng, x - 0.35f + (sk as Float) * 0.1f, y + 0.56f + lift, z, 0.045f, 0.05f + lift, 0.3f, &tint);
+                draw_box(eng, x - 0.35f + (sk as Float) * seq_gap, y + 0.56f + lift, z, seq_gap * 0.45f, 0.05f + lift, 0.3f, &tint);
                 sk = sk + 1;
             }
             draw_box(eng, x + dx * 0.34f, y + 0.3f, z + dz * 0.34f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.92f, z: 0.85f });
@@ -1628,6 +1653,10 @@ fn game_main() {
     var midi_voice = 0;
     var pat = Vec<Int> { data: [], len: 0 };
     pat.push(0); pat.push(2); pat.push(4); pat.push(2); pat.push(4); pat.push(2); pat.push(0); pat.push(-1);
+    var pk16 = 8;
+    while pk16 < 16 { pat.push(-1); pk16 = pk16 + 1; }
+    // how many steps the pattern being made has (4, 8 or 16)
+    var pat_steps = 8;
     var selected_seq = -1;
     var decor = 7;
     var playing = true;
@@ -2033,7 +2062,8 @@ fn game_main() {
             selected_seq = aim_machine;
             if pad_mode { eng.ui_navigate(true); }
             var ek = 0;
-            while ek < 8 { pat.set(ek, machines.pat_at(aim_machine, ek)); ek = ek + 1; }
+            while ek < 16 { pat.set(ek, machines.pat_at(aim_machine, ek)); ek = ek + 1; }
+            pat_steps = machines.steps_at(aim_machine);
         }
         // within reach of the player
         if aim_ok {
@@ -2079,8 +2109,16 @@ fn game_main() {
         eng.ui.label_colored(ed_label, 3);
         // the pattern: a step each column, a note each row (click to put a step on a note, click it again for a rest); the step just played is marked
         var play_mark = -1;
-        if selected_seq >= 0 { play_mark = (machines.step_at(selected_seq) + 7) % 8; }
-        let step_ev = eng.ui.step_grid(8, &pat, play_mark);
+        if selected_seq >= 0 { play_mark = (machines.step_at(selected_seq) + machines.steps_at(selected_seq) - 1) % machines.steps_at(selected_seq); }
+        var shown_pat = Vec<Int> { data: [], len: 0 };
+        var sp = 0;
+        while sp < pat_steps { shown_pat.push(pat.get(sp)); sp = sp + 1; }
+        eng.ui.row(3);
+        if eng.ui.tab("4 steps", pat_steps == 4) { pat_steps = 4; }
+        if eng.ui.tab("8 steps", pat_steps == 8) { pat_steps = 8; }
+        if eng.ui.tab("16 steps", pat_steps == 16) { pat_steps = 16; }
+        if selected_seq >= 0 && machines.steps_at(selected_seq) != pat_steps { machines.set_steps(selected_seq, pat_steps); dirty = true; }
+        let step_ev = eng.ui.step_grid_wrapped(8, 8, &shown_pat, play_mark);
         if step_ev.step >= 0 {
             pat.set(step_ev.step, step_ev.row);
             if selected_seq >= 0 { machines.set_pat(selected_seq, step_ev.step, step_ev.row); dirty = true; }
@@ -2368,7 +2406,8 @@ fn game_main() {
                     if slot == 12 {
                         let ni = machines.length() - 1;
                         var ck = 0;
-                        while ck < 8 { machines.set_pat(ni, ck, pat.get(ck)); ck = ck + 1; }
+                        while ck < 16 { machines.set_pat(ni, ck, pat.get(ck)); ck = ck + 1; }
+                        machines.set_steps(ni, pat_steps);
                     }
                     inventory.set(slot, inventory.get(slot) - 1);
                     dirty = true;
