@@ -65,5 +65,6 @@ application {
 
 // `./gradlew dist` makes build/package/HarmonicFoundry-<version>.zip (the version: -PgameVersion=1.0.0); `./gradlew packageGame` the folder it is made from. See ../HotChocolate/gradle/package.gradle.kts.
 extra["gameTitle"] = "Harmonic Foundry"
+extra["gameIcon"] = "packaging/icon.ico"
 extra["gameVersion"] = (findProperty("gameVersion") as String?) ?: "0.1.0"
 apply(from = "../HotChocolate/gradle/package.gradle.kts")

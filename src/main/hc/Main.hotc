@@ -1296,6 +1296,14 @@ fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, m: &Machines) {
 
 // What the player runs: the game, and if it stops with an error a `crash.log` beside it says why (with the version it was packaged as, see `build_info`).
 fn main() {
+    // started by the Windows .exe (see `crash.hotc`): start the game again in its own folder, and say so if it fails
+    if relaunch_requested() {
+        let code = relaunch_in_app_dir("hc", "-XX:-DontCompileHugeMethods");
+        if code != 0 {
+            crash_dialog("Harmonic Foundry", "Harmonic Foundry stopped with an error. There is a file called crash.log in its folder: please send it to the person who gave you the game.");
+        }
+        crash_exit(code);
+    }
     let info = build_info();
     try {
         game_main();
