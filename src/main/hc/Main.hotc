@@ -2374,6 +2374,7 @@ fn game_main() {
                         match json_parse(file_text) {
                             Ok { value: doc } => {
                                 rules_editor = JsonEditor::new(doc);
+                                rules_editor.schema = rules_schema();
                                 rules_editor_ready = true;
                                 // (for a picture: HF_RULES_SELECT=recipes/1/cost/stone opens the parts on the way to it and selects it)
                                 if EnvH::getenv("HF_RULES_SELECT") != null {
