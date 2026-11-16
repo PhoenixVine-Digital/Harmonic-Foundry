@@ -544,6 +544,17 @@ fn machines_selftest() {
     if m.length() != 3 || m.kind_at(1) != 6 || m.find(6, 2, 5) != 0 - 1 || m.find(7, 2, 5) != 1 { bad = bad + " remove;"; }
     m.add(4, 6, 2, 5, 0, 0, 4);
     if m.length() != 4 || m.find(6, 2, 5) != 3 || m.kind_at(3) != 4 || m.dir_at(3) != 0 || m.pat_at(3, 3) != 0 - 1 { bad = bad + " a place used again starts clean;"; }
+    // things added and removed on the stage by something else (the inspector) are noticed, and what stays keeps its number
+    let first_id = m.ids.get(0);
+    let extra = m.stage.spawn("machine", 30.0f, 2.0f, 5.0f);
+    m.stage.set_int(extra, "kind", 3);
+    let extra_area = m.stage.spawn("area", 1.0f, 1.0f, 1.0f);
+    m.refresh();
+    if m.length() != 5 || m.kind_at(4) != 3 || m.x_at(4) != 30 || m.ids.get(0) != first_id { bad = bad + " a machine added to the stage;"; }
+    m.stage.destroy(first_id);
+    let flushed = m.stage.flush();
+    m.refresh();
+    if m.length() != 4 || m.kind_at(3) != 3 || m.ids.contains(first_id) || m.pulse.length() != 4 { bad = bad + " a machine removed from the stage;"; }
     m.clear();
     if m.length() != 0 || m.stage.size() != 0 { bad = bad + " clear;"; }
     // areas: made, read back, removed (the ones after move down a number), kept by the stage, and read from the old flat list
@@ -603,6 +614,18 @@ fn dir_dz(d: Int) -> Int {
     return 0;
 }
 
+// What a machine of this kind is called in the thing editor (the kinds as the beat treats them: 1 makes notes, 2 carries them, 3 to 5 play them, 6 is a pattern, 7 a song).
+fn machine_kind_name(kind: Int) -> String {
+    if kind == 1 { return "source"; }
+    if kind == 2 { return "belt"; }
+    if kind == 3 { return "pluck"; }
+    if kind == 4 { return "bell"; }
+    if kind == 5 { return "synth"; }
+    if kind == 6 { return "sequencer"; }
+    if kind == 7 { return "midi player"; }
+    return "machine";
+}
+
 impl Machines {
     fn length(&self) -> Int {
         return self.ids.length();
@@ -660,6 +683,7 @@ impl Machines {
     fn add(&mut self, kind: Int, x: Int, y: Int, z: Int, dir: Int, note: Int, period: Int) {
         if self.find(x, y, z) >= 0 { return; }
         let id = self.stage.spawn("machine", x as Float, y as Float, z as Float);
+        self.stage.set_name(id, machine_kind_name(kind));
         self.stage.set_int(id, "kind", kind);
         self.stage.set_int(id, "dir", dir);
         self.stage.set_int(id, "note", note);
@@ -721,6 +745,45 @@ impl Machines {
         self.stage.destroy(self.areas.get(i));
         let freed = self.stage.flush();
         self.areas.remove(i);
+    }
+
+    // Looks at the stage again after something outside this code added or removed machines and areas (the stage inspector): the ones still there keep their numbers, new ones
+    // come last, the ones gone are dropped.
+    fn refresh(&mut self) {
+        var ids2 = Vec<Int> { data: [], len: 0 };
+        var pulse2 = Vec<Long> { data: [], len: 0 };
+        var i = 0;
+        while i < self.ids.length() {
+            if self.stage.alive(self.ids.get(i)) && self.stage.kind_of(self.ids.get(i)) == "machine" {
+                ids2.push(self.ids.get(i));
+                pulse2.push(self.pulse.get(i));
+            }
+            i = i + 1;
+        }
+        let all = self.stage.of_kind("machine");
+        var j = 0;
+        while j < all.length() {
+            if !ids2.contains(all.get(j)) {
+                ids2.push(all.get(j));
+                pulse2.push(-1000000000L);
+            }
+            j = j + 1;
+        }
+        self.ids = ids2;
+        self.pulse = pulse2;
+        var areas2 = Vec<Int> { data: [], len: 0 };
+        var a = 0;
+        while a < self.areas.length() {
+            if self.stage.alive(self.areas.get(a)) && self.stage.kind_of(self.areas.get(a)) == "area" { areas2.push(self.areas.get(a)); }
+            a = a + 1;
+        }
+        let all_areas = self.stage.of_kind("area");
+        var b = 0;
+        while b < all_areas.length() {
+            if !areas2.contains(all_areas.get(b)) { areas2.push(all_areas.get(b)); }
+            b = b + 1;
+        }
+        self.areas = areas2;
     }
 
     // Takes over a stage that was loaded from a save: its machines are the factory now.
@@ -1381,6 +1444,10 @@ fn game_main() {
     eng.actions.bind_key(act_help, 72);
     let act_instruments = eng.actions.add("instrument_editor");
     eng.actions.bind_key(act_instruments, 291);
+    let act_stage_editor = eng.actions.add("thing_editor");
+    eng.actions.bind_key(act_stage_editor, 293);
+    let act_inspect = eng.actions.add("inspect");
+    eng.actions.bind_key(act_inspect, 81);
     let act_remove_area = eng.actions.add("remove_area");
     eng.actions.bind_key(act_remove_area, 85);
     eng.actions.bind_pad_button(act_remove_area, PAD_RSTICK);
@@ -1674,6 +1741,10 @@ fn game_main() {
     var show_controls = EnvH::getenv("HF_CONTROLS") != null;
     var show_items = EnvH::getenv("HF_ITEMS") != null;
     var show_instruments = EnvH::getenv("HF_EDITOR") != null;
+    var show_stage_editor = EnvH::getenv("HF_STAGE") != null;
+    var zones_stale = false;
+    var inspector = StageInspector::new();
+    inspector.snap = 1.0f;
     var edit_voice = 0;
     var voice_editor = PatchEditor::new();
     var hotbar = hotbar_from_text(settings.get_string("hotbar", ""));
@@ -1888,6 +1959,7 @@ fn game_main() {
         if eng.key_pressed(93) { slot = hotbar.get(13); }
         if eng.actions.pressed(act_items) { show_items = !show_items; }
         if eng.actions.pressed(act_instruments) { show_instruments = !show_instruments; }
+        if eng.actions.pressed(act_stage_editor) { show_stage_editor = !show_stage_editor; }
         if eng.key_pressed(67) {
             if slot == 15 { decor = decor + 1; if decor > 10 { decor = 7; } }
             slot = 15;
@@ -2072,6 +2144,14 @@ fn game_main() {
             var ek = 0;
             while ek < 16 { pat.set(ek, machines.pat_at(aim_machine, ek)); ek = ek + 1; }
             pat_steps = machines.steps_at(aim_machine);
+        }
+        // Q on a machine: it is the thing the thing editor (F4) shows
+        if eng.actions.pressed(act_inspect) && aim_machine >= 0 {
+            inspector.selected = machines.ids.get(aim_machine);
+            show_stage_editor = true;
+        }
+        if show_stage_editor && eng.frame == 20 && EnvH::getenv("HF_STAGE") != null && machines.length() > 0 && !machines.stage.alive(inspector.selected) {
+            inspector.selected = machines.ids.get(1);
         }
         // within reach of the player
         if aim_ok {
@@ -2312,6 +2392,24 @@ fn game_main() {
             }
         }
 
+        // the thing editor (F4): every machine and area as a tree, and the settings of the one selected (Q on a machine selects it); changes can be undone
+        if show_stage_editor {
+            inspector.spawn_x = player.x;
+            inspector.spawn_y = player.y - 0.9f;
+            inspector.spawn_z = player.z;
+            let tree_ev = stage_inspector(&mut eng.ui, vw - 560.0f, 12.0f, 320.0f, 250.0f, 310.0f, &mut machines.stage, &mut inspector);
+            if tree_ev.structure { machines.refresh(); }
+            if tree_ev.changed { dirty = true; zones_stale = true; }
+        }
+        // (the menu and the question go over everything)
+        let pop_ev = stage_inspector_popups(&mut eng.ui, &mut machines.stage, &mut inspector);
+        if pop_ev.structure { machines.refresh(); }
+        if pop_ev.changed { dirty = true; zones_stale = true; }
+        if zones_stale && !eng.ui.down && !eng.ui.has_focus() {
+            sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
+            zones_stale = false;
+        }
+
         let over_ui = eng.ui.wants_mouse() && !pad_mode;
         if !over_ui && wheel != 0.0f {
             cam_dist = cam_dist * (1.0f - 0.1f * wheel);
@@ -2540,6 +2638,24 @@ fn game_main() {
             let g = eng.scape.zone_gain(zd);
             draw_frame(&eng, zx - zhx, zy - zhy, zz - zhz, zx + zhx, zy + zhy, zz + zhz, 0.05f, &Vec3 { x: 0.35f + 0.4f * g, y: 0.62f + 0.3f * g, z: 0.5f + 0.2f * g });
             zd = zd + 1;
+        }
+        // the thing selected in the thing editor: a purple frame round it
+        if show_stage_editor && machines.stage.alive(inspector.selected) {
+            let sel = inspector.selected;
+            let sk = machines.stage.kind_of(sel);
+            let selected_tint = Vec3 { x: 0.75f, y: 0.45f, z: 1.5f };
+            if sk == "area" {
+                let ai = machines.areas.index_of(sel);
+                if ai >= 0 {
+                    draw_frame(&eng, machines.area_x(ai) - machines.area_hx(ai) - 0.1f, machines.area_y(ai) - machines.area_hy(ai) - 0.1f, machines.area_z(ai) - machines.area_hz(ai) - 0.1f,
+                        machines.area_x(ai) + machines.area_hx(ai) + 0.1f, machines.area_y(ai) + machines.area_hy(ai) + 0.1f, machines.area_z(ai) + machines.area_hz(ai) + 0.1f, 0.06f, &selected_tint);
+                }
+            } else {
+                let sx = machines.stage.get_x(sel);
+                let sy = machines.stage.get_y(sel);
+                let sz = machines.stage.get_z(sel);
+                draw_frame(&eng, sx - 0.06f, sy - 0.06f, sz - 0.06f, sx + 1.06f, sy + 1.06f, sz + 1.06f, 0.06f, &selected_tint);
+            }
         }
         if area_corner_set { draw_frame(&eng, (area_x as Float), (area_y as Float), (area_z as Float), (area_x as Float) + 1.0f, (area_y as Float) + 1.0f, (area_z as Float) + 1.0f, 0.05f, &Vec3 { x: 1.0f, y: 0.8f, z: 0.3f }); }
         // the cell aimed at
