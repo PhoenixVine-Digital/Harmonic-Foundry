@@ -575,6 +575,12 @@ fn rules_schema() -> Schema {
     return s;
 }
 
+// The schema as the text of assets/content.schema.json.
+fn rules_schema_text() -> String {
+    return json_pretty_compact(&schema_to_json(&rules_schema()), 2, 110) + "
+";
+}
+
 fn rules_tints() -> Vec<String> {
     var t = Vec<String> { data: [], len: 0 };
     t.push("note"); t.push("period2");
@@ -883,6 +889,11 @@ fn rules_selftest() {
         Err { error } => { bad = bad + " cannot read the file for the hints test;"; }
     }
 
+    // the schema file other programs read is the one the editor uses
+    match fs_read_file("assets/content.schema.json") {
+        Ok { value: on_disk } => { if on_disk != rules_schema_text() { bad = bad + " assets/content.schema.json is out of date (run with HF_WRITE_SCHEMA=1);"; } }
+        Err { error } => { bad = bad + " assets/content.schema.json is missing (run with HF_WRITE_SCHEMA=1);"; }
+    }
     // mistakes in a file
     match fs_read_file(rules_path()) {
         Ok { value: good } => {

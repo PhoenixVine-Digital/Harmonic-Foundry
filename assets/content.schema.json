@@ -1,0 +1,559 @@
+{
+  "hints": [
+    { "pattern": "_help", "kind": 3, "note": "free text for whoever edits this file; the game ignores it" },
+    {
+      "pattern": "start/*",
+      "kind": 2,
+      "min": 0,
+      "max": 999,
+      "whole": true,
+      "note": "how many of this the player starts a new game with"
+    },
+    {
+      "pattern": "start",
+      "kind": 5,
+      "note": "what is in the pockets at the start of a new game",
+      "keys": [
+        "grass",
+        "dirt",
+        "stone",
+        "brassite",
+        "resonite",
+        "chimeite",
+        "belt",
+        "source",
+        "pluck",
+        "bell",
+        "synth",
+        "seq",
+        "midi",
+        "area"
+      ]
+    },
+    { "pattern": "names/*", "kind": 3, "note": "what this is called on the screen" },
+    {
+      "pattern": "names",
+      "kind": 5,
+      "note": "the names of the machine items",
+      "keys": ["belt", "source", "pluck", "bell", "synth", "seq", "midi", "area"]
+    },
+    {
+      "pattern": "dig_seconds/*",
+      "kind": 2,
+      "min": 0.009999999776482582,
+      "max": 60,
+      "whole": false,
+      "note": "seconds to dig this block with bare hands"
+    },
+    {
+      "pattern": "dig_seconds",
+      "kind": 5,
+      "note": "how long each block takes to dig; 'default' is for a block not listed",
+      "keys": [
+        "default",
+        "grass",
+        "dirt",
+        "stone",
+        "brassite",
+        "resonite",
+        "chimeite",
+        "sand",
+        "snow",
+        "wood",
+        "leaves"
+      ]
+    },
+    {
+      "pattern": "recipes/*/makes",
+      "kind": 1,
+      "note": "the item this makes",
+      "choices": [
+        "grass",
+        "dirt",
+        "stone",
+        "brassite",
+        "resonite",
+        "chimeite",
+        "belt",
+        "source",
+        "pluck",
+        "bell",
+        "synth",
+        "seq",
+        "midi",
+        "area"
+      ]
+    },
+    {
+      "pattern": "recipes/*/count",
+      "kind": 2,
+      "min": 1,
+      "max": 99,
+      "whole": true,
+      "note": "how many of it one making gives"
+    },
+    {
+      "pattern": "recipes/*/cost/*",
+      "kind": 2,
+      "min": 0,
+      "max": 99,
+      "whole": true,
+      "note": "how many of this it costs"
+    },
+    {
+      "pattern": "recipes/*/cost",
+      "kind": 5,
+      "note": "what it costs: stone, brassite, resonite, chimeite",
+      "keys": ["stone", "brassite", "resonite", "chimeite"]
+    },
+    {
+      "pattern": "recipes/*",
+      "kind": 5,
+      "note": "one recipe",
+      "keys": ["makes", "count", "cost"],
+      "item_default": "{ \"makes\": \"belt\", \"cost\": { \"stone\": 1 } }"
+    },
+    {
+      "pattern": "recipes",
+      "kind": 6,
+      "note": "what the player can make, in the order shown in the craft panel",
+      "item_default": "{ \"makes\": \"belt\", \"cost\": { \"stone\": 1 } }"
+    },
+    { "pattern": "missions/*/title", "kind": 3, "note": "what the mission asks, as shown" },
+    {
+      "pattern": "missions/*/stat",
+      "kind": 1,
+      "note": "what the mission counts",
+      "choices": [
+        "hits",
+        "pluck_notes",
+        "bell_notes",
+        "synth_notes",
+        "notes_all",
+        "chords",
+        "instruments_in_area",
+        "things",
+        "built"
+      ]
+    },
+    {
+      "pattern": "missions/*/need",
+      "kind": 2,
+      "min": 1,
+      "max": 9999,
+      "whole": true,
+      "note": "how many it takes"
+    },
+    {
+      "pattern": "missions/*/kind",
+      "kind": 1,
+      "note": "the machine to build (only for the stat 'built')",
+      "choices": ["source", "belt", "pluck", "bell", "synth", "sequencer", "midi player"]
+    },
+    {
+      "pattern": "missions/*/reward/*",
+      "kind": 2,
+      "min": 0,
+      "max": 99,
+      "whole": true,
+      "note": "how many of this it gives"
+    },
+    {
+      "pattern": "missions/*/reward",
+      "kind": 5,
+      "note": "what finishing it gives",
+      "keys": [
+        "grass",
+        "dirt",
+        "stone",
+        "brassite",
+        "resonite",
+        "chimeite",
+        "belt",
+        "source",
+        "pluck",
+        "bell",
+        "synth",
+        "seq",
+        "midi",
+        "area"
+      ]
+    },
+    {
+      "pattern": "missions/*",
+      "kind": 5,
+      "note": "one mission",
+      "keys": ["title", "stat", "need", "kind", "reward"],
+      "item_default": "{ \"title\": \"A new mission\", \"stat\": \"hits\", \"need\": 1, \"reward\": { \"stone\": 6 } }"
+    },
+    {
+      "pattern": "missions",
+      "kind": 6,
+      "note": "what the player is asked for, in order",
+      "item_default": "{ \"title\": \"A new mission\", \"stat\": \"hits\", \"need\": 1, \"reward\": { \"stone\": 6 } }"
+    },
+    {
+      "pattern": "instruments/*/from",
+      "kind": 1,
+      "note": "the synthesizer preset it starts from",
+      "choices": ["default", "pluck", "bell", "pad", "bass", "lead", "organ", "kick", "snare", "hat"]
+    },
+    { "pattern": "instruments/*/name", "kind": 3, "note": "what the instrument is called" },
+    {
+      "pattern": "instruments/*/wave1",
+      "kind": 2,
+      "min": 0,
+      "max": 4,
+      "whole": true,
+      "note": "a setting of the sound: wave1 (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/level1",
+      "kind": 2,
+      "min": 0,
+      "max": 1,
+      "whole": false,
+      "note": "a setting of the sound: level1 (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/wave2",
+      "kind": 2,
+      "min": 0,
+      "max": 4,
+      "whole": true,
+      "note": "a setting of the sound: wave2 (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/level2",
+      "kind": 2,
+      "min": 0,
+      "max": 1,
+      "whole": false,
+      "note": "a setting of the sound: level2 (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/octave2",
+      "kind": 2,
+      "min": -3,
+      "max": 3,
+      "whole": true,
+      "note": "a setting of the sound: octave2 (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/detune2",
+      "kind": 2,
+      "min": -100,
+      "max": 100,
+      "whole": false,
+      "note": "a setting of the sound: detune2 (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/pulse",
+      "kind": 2,
+      "min": 0.05000000074505806,
+      "max": 0.949999988079071,
+      "whole": false,
+      "note": "a setting of the sound: pulse (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/fm_ratio",
+      "kind": 2,
+      "min": 0,
+      "max": 8,
+      "whole": false,
+      "note": "a setting of the sound: fm_ratio (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/fm_index",
+      "kind": 2,
+      "min": 0,
+      "max": 10,
+      "whole": false,
+      "note": "a setting of the sound: fm_index (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/fm_decay",
+      "kind": 2,
+      "min": 0,
+      "max": 3,
+      "whole": false,
+      "note": "a setting of the sound: fm_decay (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/attack",
+      "kind": 2,
+      "min": 0,
+      "max": 2,
+      "whole": false,
+      "note": "a setting of the sound: attack (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/decay",
+      "kind": 2,
+      "min": 0,
+      "max": 3,
+      "whole": false,
+      "note": "a setting of the sound: decay (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/sustain",
+      "kind": 2,
+      "min": 0,
+      "max": 1,
+      "whole": false,
+      "note": "a setting of the sound: sustain (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/release",
+      "kind": 2,
+      "min": 0,
+      "max": 4,
+      "whole": false,
+      "note": "a setting of the sound: release (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/filter",
+      "kind": 2,
+      "min": 0,
+      "max": 2,
+      "whole": true,
+      "note": "a setting of the sound: filter (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/cutoff",
+      "kind": 2,
+      "min": 0,
+      "max": 12000,
+      "whole": false,
+      "note": "a setting of the sound: cutoff (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/resonance",
+      "kind": 2,
+      "min": 0,
+      "max": 1,
+      "whole": false,
+      "note": "a setting of the sound: resonance (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/filter_env",
+      "kind": 2,
+      "min": 0,
+      "max": 8000,
+      "whole": false,
+      "note": "a setting of the sound: filter_env (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/filter_decay",
+      "kind": 2,
+      "min": 0,
+      "max": 3,
+      "whole": false,
+      "note": "a setting of the sound: filter_decay (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/vibrato_rate",
+      "kind": 2,
+      "min": 0,
+      "max": 12,
+      "whole": false,
+      "note": "a setting of the sound: vibrato_rate (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/vibrato_depth",
+      "kind": 2,
+      "min": 0,
+      "max": 100,
+      "whole": false,
+      "note": "a setting of the sound: vibrato_depth (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/vibrato_delay",
+      "kind": 2,
+      "min": 0,
+      "max": 2,
+      "whole": false,
+      "note": "a setting of the sound: vibrato_delay (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/sweep",
+      "kind": 2,
+      "min": 0,
+      "max": 8,
+      "whole": false,
+      "note": "a setting of the sound: sweep (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/sweep_time",
+      "kind": 2,
+      "min": 0,
+      "max": 0.5,
+      "whole": false,
+      "note": "a setting of the sound: sweep_time (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/pluck",
+      "kind": 2,
+      "min": 0,
+      "max": 1,
+      "whole": false,
+      "note": "a setting of the sound: pluck (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*/gain",
+      "kind": 2,
+      "min": 0,
+      "max": 1.5,
+      "whole": false,
+      "note": "a setting of the sound: gain (the F2 editor shows them in groups)"
+    },
+    {
+      "pattern": "instruments/*",
+      "kind": 5,
+      "note": "one instrument: the settings it changes from its preset",
+      "keys": [
+        "wave1",
+        "level1",
+        "wave2",
+        "level2",
+        "octave2",
+        "detune2",
+        "pulse",
+        "fm_ratio",
+        "fm_index",
+        "fm_decay",
+        "attack",
+        "decay",
+        "sustain",
+        "release",
+        "filter",
+        "cutoff",
+        "resonance",
+        "filter_env",
+        "filter_decay",
+        "vibrato_rate",
+        "vibrato_depth",
+        "vibrato_delay",
+        "sweep",
+        "sweep_time",
+        "pluck",
+        "gain",
+        "name",
+        "from"
+      ]
+    },
+    { "pattern": "machines/*/name", "kind": 3, "note": "what this kind of machine is called" },
+    { "pattern": "machines/*/plays", "kind": 4, "note": "whether it plays the notes put into it" },
+    {
+      "pattern": "machines/*/voice_base",
+      "kind": 2,
+      "min": 0,
+      "max": 4,
+      "whole": true,
+      "note": "the instrument it plays: 0 pluck, 1 bell, 2 to 4 the synth's waves"
+    },
+    {
+      "pattern": "machines/*/voice_from_period",
+      "kind": 4,
+      "note": "whether its period is added to that (the synth picks its wave with it)"
+    },
+    {
+      "pattern": "machines/*/step_bars",
+      "kind": 4,
+      "note": "whether the steps of its pattern are drawn on top"
+    },
+    {
+      "pattern": "machines/*/parts/*/at/*",
+      "kind": 2,
+      "min": -2,
+      "max": 2,
+      "whole": false,
+      "note": "where the box is from the middle of the bottom of the block (x, y, z)"
+    },
+    {
+      "pattern": "machines/*/parts/*/size/*",
+      "kind": 2,
+      "min": 0.009999999776482582,
+      "max": 1,
+      "whole": false,
+      "note": "half the box's width, height and depth"
+    },
+    {
+      "pattern": "machines/*/parts/*/color/*",
+      "kind": 2,
+      "min": 0,
+      "max": 1,
+      "whole": false,
+      "note": "red, green, blue"
+    },
+    {
+      "pattern": "machines/*/parts/*/flash/*",
+      "kind": 2,
+      "min": -1,
+      "max": 1,
+      "whole": false,
+      "note": "how much more of red, green, blue it has while the machine plays"
+    },
+    {
+      "pattern": "machines/*/parts/*/tint",
+      "kind": 1,
+      "note": "take the colour from the machine's note, or from twice its period",
+      "choices": ["note", "period2"]
+    },
+    {
+      "pattern": "machines/*/parts/*/rise",
+      "kind": 2,
+      "min": -2,
+      "max": 2,
+      "whole": false,
+      "note": "how far it rises while the machine plays"
+    },
+    {
+      "pattern": "machines/*/parts/*/grow",
+      "kind": 2,
+      "min": -2,
+      "max": 2,
+      "whole": false,
+      "note": "how much taller it grows while the machine plays"
+    },
+    {
+      "pattern": "machines/*/parts/*/forward",
+      "kind": 2,
+      "min": -2,
+      "max": 2,
+      "whole": false,
+      "note": "how far it is moved the way the machine faces"
+    },
+    {
+      "pattern": "machines/*/parts/*/shrink",
+      "kind": 2,
+      "min": -1,
+      "max": 1,
+      "whole": false,
+      "note": "how much narrower it is for each step of the machine's period"
+    },
+    {
+      "pattern": "machines/*/parts/*",
+      "kind": 5,
+      "note": "one box of the machine",
+      "keys": ["at", "size", "color", "flash", "tint", "rise", "grow", "forward", "shrink"]
+    },
+    {
+      "pattern": "machines/*/parts",
+      "kind": 6,
+      "note": "the boxes the machine is drawn with",
+      "item_default": "{ \"at\": [0, 0.5, 0], \"size\": [0.3, 0.3, 0.3], \"color\": [0.5, 0.5, 0.5] }"
+    },
+    {
+      "pattern": "machines/*",
+      "kind": 5,
+      "note": "one kind of machine",
+      "keys": ["name", "plays", "voice_base", "voice_from_period", "step_bars", "parts"]
+    },
+    {
+      "pattern": "strings/*",
+      "kind": 3,
+      "note": "the words on the screen; 0 and 1 are where something is filled in"
+    }
+  ]
+}

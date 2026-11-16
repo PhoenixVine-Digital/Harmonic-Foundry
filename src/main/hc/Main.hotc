@@ -1306,6 +1306,14 @@ fn rules_swap_in(new_rules: Rules, bank: &mut SoundBank, mixer: &mut Mixer, ids:
 fn game_main() {
     // (a test of the crash report: HF_CRASH_TEST=anything stops the game with an error at once)
     if EnvH::getenv("HF_CRASH_TEST") != null { let boom = JIntegerH::parseInt(EnvH::getenv("HF_CRASH_TEST")); }
+    // (HF_WRITE_SCHEMA=1 writes assets/content.schema.json, what the rules editor knows about the file, for other programs such as Whisk to show the same hints)
+    if EnvH::getenv("HF_WRITE_SCHEMA") != null {
+        match fs_write_file("assets/content.schema.json", rules_schema_text()) {
+            Ok { value: done } => { print("schema written: assets/content.schema.json"); }
+            Err { error } => { print("cannot write the schema: {error}"); }
+        }
+        return;
+    }
     rules_load_or_stop();
     if EnvH::getenv("HF_SELFTEST") != null {
         hotbar_selftest();
