@@ -208,6 +208,9 @@ fn songs_load(path: String) -> Songs {
 struct Machines {
     stage: Stage,
     ids: Vec<Int>,
+    // the areas (entities of kind "area" on the same stage: the centre is the place, `hx` `hy` `hz` the half sizes and `fade` how far the sound reaches past the edge), in the
+    // order they were made, which is the order of the soundscape's zones
+    areas: Vec<Int>,
     pulse: Vec<Long>,
     beats: Int,
     hits: Int,
@@ -222,7 +225,7 @@ struct Machines {
 
 fn machines_new() -> Machines {
     return Machines {
-        stage: Stage::new(), ids: Vec<Int> { data: [], len: 0 }, pulse: Vec<Long> { data: [], len: 0 },
+        stage: Stage::new(), ids: Vec<Int> { data: [], len: 0 }, areas: Vec<Int> { data: [], len: 0 }, pulse: Vec<Long> { data: [], len: 0 },
         beats: 0, hits: 0, pmask: 0, bmask: 0, smask: 0, chords: 0, last_at: -1L, last_kind: 0, mission: 0,
     };
 }
@@ -480,6 +483,24 @@ fn machines_from_list(m: &mut Machines, machine_list: &Json) {
     }
 }
 
+// Adds the areas of a save made before layout 3: a flat list of numbers, seven for each area (centre x y z, half sizes x y z, fade).
+fn areas_from_list(m: &mut Machines, list: &Json) {
+    var at = 0;
+    while at + 6 < json_len(list) {
+        var v = Vec<Float> { data: [], len: 0 };
+        var k = 0;
+        while k < 7 {
+            match json_at(list, at + k) {
+                Some { value: n } => { v.push(json_as_double(&n, 0.0) as Float); }
+                None => { v.push(0.0f); }
+            }
+            k = k + 1;
+        }
+        m.add_area(v.get(0), v.get(1), v.get(2), v.get(3), v.get(4), v.get(5), v.get(6));
+        at = at + 7;
+    }
+}
+
 // A check of the machines (run with HF_SELFTEST=1): placing, finding, removing, patterns, a save of the stage, and a save in the old layout.
 fn machines_selftest() {
     var bad = "";
@@ -508,6 +529,25 @@ fn machines_selftest() {
     if m.length() != 4 || m.find(6, 2, 5) != 3 || m.kind_at(3) != 4 || m.dir_at(3) != 0 || m.pat_at(3, 3) != 0 - 1 { bad = bad + " a place used again starts clean;"; }
     m.clear();
     if m.length() != 0 || m.stage.size() != 0 { bad = bad + " clear;"; }
+    // areas: made, read back, removed (the ones after move down a number), kept by the stage, and read from the old flat list
+    m.add_area(10.0f, 3.0f, 4.0f, 2.0f, 1.5f, 2.5f, 8.0f);
+    m.add_area(20.0f, 3.0f, 4.0f, 1.0f, 1.0f, 1.0f, 6.0f);
+    if m.area_count() != 2 || m.area_x(0) != 10.0f || m.area_hz(0) != 2.5f || m.area_fade(1) != 6.0f { bad = bad + " areas;"; }
+    var with_areas = machines_new();
+    with_areas.use_stage(stage_from_json(&stage_to_json(&m.stage)));
+    if with_areas.area_count() != 2 || with_areas.area_x(1) != 20.0f || with_areas.area_hy(0) != 1.5f || with_areas.length() != 0 { bad = bad + " areas in a saved stage;"; }
+    m.remove_area(0);
+    if m.area_count() != 1 || m.area_x(0) != 20.0f { bad = bad + " remove an area;"; }
+    match json_parse("[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 99.0]") {
+        Ok { value: flat } => {
+            var flat_areas = machines_new();
+            areas_from_list(&mut flat_areas, &flat);
+            if flat_areas.area_count() != 2 || flat_areas.area_hy(0) != 5.0f || flat_areas.area_fade(1) != 14.0f || flat_areas.area_z(1) != 10.0f { bad = bad + " old flat areas (a part of one is left out);"; }
+        }
+        Err { error } => { bad = bad + " the flat areas test text;"; }
+    }
+    m.clear();
+    if m.area_count() != 0 { bad = bad + " clear areas;"; }
     // a save in the old layout
     match json_parse("[\{\"kind\": 1, \"x\": 1, \"y\": 2, \"z\": 3, \"dir\": 2, \"note\": 4, \"period\": 3\}, \{\"kind\": 6, \"x\": 2, \"y\": 2, \"z\": 3, \"pat\": [1, -1, 2, -1, 3, -1, 4, -1]\}]") {
         Ok { value: list } => {
@@ -622,14 +662,44 @@ impl Machines {
     fn clear(&mut self) {
         self.stage.clear();
         self.ids.clear();
+        self.areas.clear();
         self.pulse.clear();
         self.beats = 0;
+    }
+
+    // ---- areas ----
+
+    fn area_count(&self) -> Int { return self.areas.length(); }
+    fn area_x(&self, i: Int) -> Float { return self.stage.get_x(self.areas.get(i)); }
+    fn area_y(&self, i: Int) -> Float { return self.stage.get_y(self.areas.get(i)); }
+    fn area_z(&self, i: Int) -> Float { return self.stage.get_z(self.areas.get(i)); }
+    fn area_hx(&self, i: Int) -> Float { return self.stage.get_num(self.areas.get(i), "hx", 1.0f); }
+    fn area_hy(&self, i: Int) -> Float { return self.stage.get_num(self.areas.get(i), "hy", 1.0f); }
+    fn area_hz(&self, i: Int) -> Float { return self.stage.get_num(self.areas.get(i), "hz", 1.0f); }
+    fn area_fade(&self, i: Int) -> Float { return self.stage.get_num(self.areas.get(i), "fade", 8.0f); }
+
+    // Makes an area with its centre at (cx, cy, cz), half sizes (hx, hy, hz) and a fade distance.
+    fn add_area(&mut self, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float, fade: Float) {
+        let id = self.stage.spawn("area", cx, cy, cz);
+        self.stage.set_num(id, "hx", hx);
+        self.stage.set_num(id, "hy", hy);
+        self.stage.set_num(id, "hz", hz);
+        self.stage.set_num(id, "fade", fade);
+        self.areas.push(id);
+    }
+
+    fn remove_area(&mut self, i: Int) {
+        if i < 0 || i >= self.areas.length() { return; }
+        self.stage.destroy(self.areas.get(i));
+        let freed = self.stage.flush();
+        self.areas.remove(i);
     }
 
     // Takes over a stage that was loaded from a save: its machines are the factory now.
     fn use_stage(&mut self, loaded: Stage) {
         self.stage = loaded;
         self.ids = self.stage.of_kind("machine");
+        self.areas = self.stage.of_kind("area");
         self.pulse.clear();
         var i = 0;
         while i < self.ids.length() {
@@ -815,14 +885,14 @@ fn mission_need(i: Int) -> Int {
     return 1;
 }
 
-fn instruments_in_areas(m: &Machines, zones: &Vec<Float>) -> Int {
+fn instruments_in_areas(m: &Machines) -> Int {
     var best = 0;
     var z = 0;
-    while z < zones.length() / 7 {
+    while z < m.area_count() {
         var n = 0;
         var i = 0;
         while i < m.length() {
-            if m.kind_at(i) >= 3 && abs_f((m.x_at(i) as Float) + 0.5f - zones.get(z * 7)) <= zones.get(z * 7 + 3) && abs_f((m.y_at(i) as Float) + 0.5f - zones.get(z * 7 + 1)) <= zones.get(z * 7 + 4) && abs_f((m.z_at(i) as Float) + 0.5f - zones.get(z * 7 + 2)) <= zones.get(z * 7 + 5) { n = n + 1; }
+            if m.kind_at(i) >= 3 && abs_f((m.x_at(i) as Float) + 0.5f - m.area_x(z)) <= m.area_hx(z) && abs_f((m.y_at(i) as Float) + 0.5f - m.area_y(z)) <= m.area_hy(z) && abs_f((m.z_at(i) as Float) + 0.5f - m.area_z(z)) <= m.area_hz(z) { n = n + 1; }
             i = i + 1;
         }
         if n > best { best = n; }
@@ -841,14 +911,14 @@ fn count_kind(m: &Machines, kind: Int) -> Int {
     return n;
 }
 
-fn mission_have(i: Int, m: &Machines, zones: &Vec<Float>) -> Int {
+fn mission_have(i: Int, m: &Machines) -> Int {
     if i == 0 { return m.hits; }
     if i == 1 { return popcount(m.pmask); }
     if i == 2 { return popcount(m.bmask); }
     if i == 3 { return m.chords; }
-    if i == 4 { return instruments_in_areas(m, zones); }
+    if i == 4 { return instruments_in_areas(m); }
     if i == 5 { return popcount(m.pmask | m.bmask); }
-    if i == 6 { return m.length() + zones.length() / 7; }
+    if i == 6 { return m.length() + m.area_count(); }
     if i == 7 { return popcount(m.smask); }
     if i == 8 { return count_kind(m, 6); }
     if i == 9 { return count_kind(m, 7); }
@@ -1045,7 +1115,7 @@ fn save_path(seed: Int) -> String {
     return "{foundry_saves_dir()}/foundry_{seed}.json";
 }
 
-fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zones: &Vec<Float>, bpm: Float, p: &Player) -> Bool {
+fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, bpm: Float, p: &Player) -> Bool {
     var columns = json_array();
     let keys = world.edited_columns();
     var k = 0;
@@ -1074,18 +1144,11 @@ fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zon
         json_push(&carried, json_int(inv.get(c)));
         c = c + 1;
     }
-    var zone_list = json_array();
-    var zi = 0;
-    while zi < zones.length() {
-        json_push(&zone_list, json_num(zones.get(zi) as Double));
-        zi = zi + 1;
-    }
     var doc = json_object();
     json_set(&doc, "seed", json_int(seed));
     json_set(&doc, "columns", columns);
     json_set(&doc, "inventory", carried);
     json_set(&doc, "stage", stage_to_json(&m.stage));
-    json_set(&doc, "zones", zone_list);
     json_set(&doc, "bpm", json_num(bpm as Double));
     json_set(&doc, "mission", json_int(m.mission));
     json_set(&doc, "hits", json_int(m.hits));
@@ -1101,8 +1164,9 @@ fn foundry_save(world: &VoxelWorld, seed: Int, inv: &Vec<Int>, m: &Machines, zon
 }
 
 // The version of the layout of a Foundry save. Raise it when the layout changes and bring older saves up to date where `foundry_load` reads `sd.version`.
-// 1: the machines as a list of numbers ("machines"); 2: the machines as the entities of a stage ("stage").
-static FOUNDRY_SAVE_VERSION: Int = 2;
+// 1: the machines as a list of numbers ("machines") and the areas as a flat list of 7 numbers each ("zones"); 2: the machines as the entities of a stage ("stage");
+// 3: the areas on the stage too (the "zones" list is gone).
+static FOUNDRY_SAVE_VERSION: Int = 3;
 
 // Reads the save file (if there is one) into the world, the pockets, the machines and the areas. Returns the tempo it held (or `bpm`), and whether the player
 // position was in it in `p`'s fields (the caller checks `restored_player`).
@@ -1112,7 +1176,7 @@ struct Loaded {
     has_player: Bool,
 }
 
-fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut Machines, zones: &mut Vec<Float>, bpm: Float, p: &mut Player) -> Loaded {
+fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut Machines, bpm: Float, p: &mut Player) -> Loaded {
     let sd = save_read(save_path(seed), "harmonic-foundry");
     if sd.ok && sd.version > FOUNDRY_SAVE_VERSION {
         print("save file: made by a newer version of the game (layout {sd.version}, this one reads {FOUNDRY_SAVE_VERSION}): not loaded");
@@ -1167,16 +1231,7 @@ fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut M
                         m.use_stage(stage_from_json(&json_get_or_null(&doc, "stage")));
                     }
                     machines_from_list(m, &json_get_or_null(&doc, "machines"));
-                    zones.clear();
-                    let zone_list = json_get_or_null(&doc, "zones");
-                    var zi = 0;
-                    while zi < json_len(&zone_list) {
-                        match json_at(&zone_list, zi) {
-                            Some { value: n } => { zones.push(json_as_double(&n, 0.0) as Float); }
-                            None => {}
-                        }
-                        zi = zi + 1;
-                    }
+                    areas_from_list(m, &json_get_or_null(&doc, "zones"));
                     var has_player = false;
                     if json_has(&doc, "player_y") {
                         p.x = json_as_double(&json_get_or_null(&doc, "player"), 0.0) as Float;
@@ -1191,11 +1246,11 @@ fn foundry_load(world: &mut VoxelWorld, seed: Int, inv: &mut Vec<Int>, m: &mut M
 }
 
 // Makes the soundscape's zones match the list of areas: (centre x, y, z, half x, y, z, fade) for each.
-fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, zones: &Vec<Float>) {
+fn sync_zones(scape: &mut Soundscape, mixer: &mut Mixer, m: &Machines) {
     scape.clear_zones(mixer);
     var i = 0;
-    while i < zones.length() / 7 {
-        let a = scape.add_zone(mixer, zones.get(i * 7), zones.get(i * 7 + 1), zones.get(i * 7 + 2), zones.get(i * 7 + 3), zones.get(i * 7 + 4), zones.get(i * 7 + 5), zones.get(i * 7 + 6));
+    while i < m.area_count() {
+        let a = scape.add_zone(mixer, m.area_x(i), m.area_y(i), m.area_z(i), m.area_hx(i), m.area_hy(i), m.area_hz(i), m.area_fade(i));
         // an area rings a little: the music made inside it gets some reverb
         scape.set_zone_effects(mixer, a, 0.4f, 0.0f);
         i = i + 1;
@@ -1282,7 +1337,6 @@ fn main() {
     let isle = terrain_island_params(seed, 0, 0);
     var inventory = starting_inventory();
     var machines = machines_new();
-    var zones = Vec<Float> { data: [], len: 0 };
     var bpm = 120.0f;
     let spawn_x = isle.get(0);
     let spawn_z = isle.get(2);
@@ -1382,13 +1436,13 @@ fn main() {
     // load a save, or start fresh on the first island
     var status = "";
     var restored_player = false;
-    let loaded = foundry_load(&mut world, seed, &mut inventory, &mut machines, &mut zones, bpm, &mut player);
+    let loaded = foundry_load(&mut world, seed, &mut inventory, &mut machines, bpm, &mut player);
     if loaded.ok {
         bpm = loaded.bpm;
         restored_player = loaded.has_player;
         status = "loaded {save_path(seed)}";
     }
-    sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
+    sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
     // the world round the player is made by the background workers while a loading screen shows (a snapshot run, which has to come out the same every time, makes
     // everything at once instead), then the player is dropped onto the island
     let start = EnvH::currentTimeMillis();
@@ -1460,9 +1514,8 @@ fn main() {
         machines.add(2, gx + 1, gy, gz + 6, 0, 0, 4);
         machines.add(3, gx + 2, gy, gz + 6, 0, 0, 4);
         machines.add(7, gx + 4, gy, gz + 4, 0, 1, 1);
-        zones.push((gx as Float) + 2.0f); zones.push((gy as Float) + 2.0f); zones.push((gz as Float) + 1.5f);
-        zones.push(4.0f); zones.push(4.0f); zones.push(3.0f); zones.push(8.0f);
-        sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
+        machines.add_area((gx as Float) + 2.0f, (gy as Float) + 2.0f, (gz as Float) + 1.5f, 4.0f, 4.0f, 3.0f, 8.0f);
+        sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
     }
     if EnvH::getenv("HF_DROP") != null {
         player.x = player.x + (JIntegerH::parseInt(EnvH::getenv("HF_DROP")) as Float);
@@ -1616,7 +1669,7 @@ fn main() {
             } else if cw.get(0) == "where" {
                 eng.console_print("player {player.x} {player.y} {player.z}, seed {seed}, {machines.length()} machines");
             } else if cw.get(0) == "save" {
-                if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { eng.console_print("saved"); dirty = false; } else { eng.console_print("could not save"); }
+                if foundry_save(&world, seed, &inventory, &machines, bpm, &player) { eng.console_print("saved"); dirty = false; } else { eng.console_print("could not save"); }
             } else {
                 eng.console_print("unknown: {typed_cmd} (give <item> [n], tp x y z, where, save, patch <voice> <setting> <number>, help)");
             }
@@ -1953,7 +2006,7 @@ fn main() {
         if !playing { play_label = "Play"; }
         if eng.ui.button_primary(play_label) { playing = !playing; }
         if eng.ui.button("Save") {
-            if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { status = "saved"; dirty = false; }
+            if foundry_save(&world, seed, &inventory, &machines, bpm, &player) { status = "saved"; dirty = false; }
         }
         sound_on = eng.ui.checkbox("Sound", sound_on);
         show_controls = eng.ui.checkbox("Controls", show_controls);
@@ -1975,10 +2028,10 @@ fn main() {
         eng.ui.begin_panel("Music", vw - 230.0f, 12.0f, 218.0f, 260.0f);
         global_volume = eng.ui.slider("Global bed", global_volume, 0.0f, 1.0f);
         eng.ui.separator();
-        if zones.length() > 0 {
+        if machines.area_count() > 0 {
             eng.ui.label_colored("heard from here:", 3);
             var zl = 0;
-            while zl < zones.length() / 7 && zl < 6 {
+            while zl < machines.area_count() && zl < 6 {
                 eng.ui.progress(eng.scape.zone_gain(zl), "area {zl + 1}");
                 zl = zl + 1;
             }
@@ -2014,7 +2067,7 @@ fn main() {
         eng.ui.begin_panel("Mission", vw - 230.0f, 285.0f, 218.0f, 190.0f);
         if machines.mission < mission_count() {
             let need = mission_need(machines.mission);
-            var have = mission_have(machines.mission, &machines, &zones);
+            var have = mission_have(machines.mission, &machines);
             if have > need { have = need; }
             eng.ui.label_colored("{machines.mission + 1} of {mission_count()}", 3);
             eng.ui.label_colored(mission_title(machines.mission), 3);
@@ -2192,12 +2245,11 @@ fn main() {
                     var z1 = tz; if area_z > z1 { z1 = area_z; }
                     var y0 = area_y; if ty < y0 { y0 = ty; }
                     var y1 = ty; if area_y > y1 { y1 = area_y; }
-                    if zones.length() / 7 < 12 {
-                        zones.push(((x0 + x1 + 1) as Float) * 0.5f); zones.push(((y0 + y1 + 9) as Float) * 0.5f - 2.0f); zones.push(((z0 + z1 + 1) as Float) * 0.5f);
-                        zones.push(((x1 - x0 + 1) as Float) * 0.5f); zones.push(((y1 - y0 + 9) as Float) * 0.5f + 2.0f); zones.push(((z1 - z0 + 1) as Float) * 0.5f);
-                        zones.push(8.0f);
-                        sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
-                        status = "made area {zones.length() / 7}";
+                    if machines.area_count() < 12 {
+                        machines.add_area(((x0 + x1 + 1) as Float) * 0.5f, ((y0 + y1 + 9) as Float) * 0.5f - 2.0f, ((z0 + z1 + 1) as Float) * 0.5f,
+                            ((x1 - x0 + 1) as Float) * 0.5f, ((y1 - y0 + 9) as Float) * 0.5f + 2.0f, ((z1 - z0 + 1) as Float) * 0.5f, 8.0f);
+                        sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
+                        status = "made area {machines.area_count()}";
                         dirty = true;
                     }
                 }
@@ -2205,14 +2257,13 @@ fn main() {
         }
         // U removes the area the player stands in
         if eng.key_pressed(85) {
-            var zr = zones.length() / 7 - 1;
+            var zr = machines.area_count() - 1;
             var removed = false;
             while zr >= 0 && !removed {
-                if abs_f(player.x - zones.get(zr * 7)) <= zones.get(zr * 7 + 3) && abs_f(player.z - zones.get(zr * 7 + 2)) <= zones.get(zr * 7 + 5) {
-                    var rm = 0;
-                    while rm < 7 { zones.remove(zr * 7); rm = rm + 1; }
+                if abs_f(player.x - machines.area_x(zr)) <= machines.area_hx(zr) && abs_f(player.z - machines.area_z(zr)) <= machines.area_hz(zr) {
+                    machines.remove_area(zr);
                     removed = true;
-                    sync_zones(&mut eng.scape, &mut eng.mixer, &zones);
+                    sync_zones(&mut eng.scape, &mut eng.mixer, &machines);
                     status = "removed an area";
                     dirty = true;
                 }
@@ -2221,7 +2272,7 @@ fn main() {
         }
         // saved every 20 seconds while there are changes, and on the way out
         if dirty && EnvH::currentTimeMillis() - last_save_ms > 20000L {
-            if foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player) { dirty = false; }
+            if foundry_save(&world, seed, &inventory, &machines, bpm, &player) { dirty = false; }
             last_save_ms = EnvH::currentTimeMillis();
         }
 
@@ -2291,9 +2342,9 @@ fn main() {
         eng.end_blend();
         // the areas: a frame round each, mint
         var zd = 0;
-        while zd < zones.length() / 7 {
-            let zx = zones.get(zd * 7); let zy = zones.get(zd * 7 + 1); let zz = zones.get(zd * 7 + 2);
-            let zhx = zones.get(zd * 7 + 3); let zhy = zones.get(zd * 7 + 4); let zhz = zones.get(zd * 7 + 5);
+        while zd < machines.area_count() {
+            let zx = machines.area_x(zd); let zy = machines.area_y(zd); let zz = machines.area_z(zd);
+            let zhx = machines.area_hx(zd); let zhy = machines.area_hy(zd); let zhz = machines.area_hz(zd);
             let g = eng.scape.zone_gain(zd);
             draw_frame(&eng, zx - zhx, zy - zhy, zz - zhz, zx + zhx, zy + zhy, zz + zhz, 0.05f, &Vec3 { x: 0.35f + 0.4f * g, y: 0.62f + 0.3f * g, z: 0.5f + 0.2f * g });
             zd = zd + 1;
@@ -2308,7 +2359,7 @@ fn main() {
         if log && eng.frame == 200 { print("player at {player.x} {player.y} {player.z} wet {player.wet} grounded {player.grounded}"); }
         eng.end_frame();
     }
-    if dirty { foundry_save(&world, seed, &inventory, &machines, &zones, bpm, &player); }
+    if dirty { foundry_save(&world, seed, &inventory, &machines, bpm, &player); }
     // the options as they are now (a test run, muted by the environment, keeps its own settings out of the file)
     if EnvH::getenv("HF_MUTE") == null && EnvH::getenv("ENGINE_MUTE") == null {
         eng.capture_settings(&mut settings);
